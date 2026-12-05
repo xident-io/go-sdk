@@ -14,14 +14,16 @@ import (
 )
 
 // TestVerification_Init_LocalValidation checks the init rules Init applies
-// before it sends anything: UserID is required, an age verification needs a
-// MinAge from 12 to 25, and an ID verification takes no MinAge and no
-// "facial" mode. A refused call returns a *ValidationError with the API's own
-// code and makes no request at all.
+// before it sends anything: UserID is required, an age verification takes a
+// MinAge from 12 to 25 or 0 (left to the API, which accepts it in Auto
+// Mode), and an ID verification takes no MinAge and no "facial" mode. A
+// refused call returns a *ValidationError with the API's own code and makes
+// no request at all.
 //
 // Mutations caught: dropping the UserID check or the TrimSpace in it; a range
-// of 1 to 99 or 0 to 99; letting an ID verification keep a MinAge; dropping
-// the facial check; sending the request before validating.
+// of 1 to 99; refusing a MinAge of 0 on an age verification again; letting an
+// ID verification keep a MinAge; dropping the facial check; sending the
+// request before validating.
 func TestVerification_Init_LocalValidation(t *testing.T) {
 	const cb = "https://example.com/cb"
 
@@ -38,9 +40,11 @@ func TestVerification_Init_LocalValidation(t *testing.T) {
 		{"age 11", InitParams{CallbackURL: cb, UserID: "usr_1", MinAge: 11}, "INVALID_MIN_AGE"},
 		{"age 26", InitParams{CallbackURL: cb, UserID: "usr_1", MinAge: 26}, "INVALID_MIN_AGE"},
 		{"age 99", InitParams{CallbackURL: cb, UserID: "usr_1", MinAge: 99}, "INVALID_MIN_AGE"},
-		{"age missing (0)", InitParams{CallbackURL: cb, UserID: "usr_1"}, "INVALID_MIN_AGE"},
+		{"age missing (0) is sent to the API", InitParams{CallbackURL: cb, UserID: "usr_1"}, ""},
 		{"age negative", InitParams{CallbackURL: cb, UserID: "usr_1", MinAge: -18}, "INVALID_MIN_AGE"},
-		{"explicit age purpose, age 0", InitParams{CallbackURL: cb, UserID: "usr_1", Purpose: "age_verification"}, "INVALID_MIN_AGE"},
+		{"explicit age purpose, age 0 is sent to the API", InitParams{CallbackURL: cb, UserID: "usr_1", Purpose: "age_verification"}, ""},
+		{"age 0 with document is sent to the API", InitParams{CallbackURL: cb, UserID: "usr_1", VerificationMode: "document"}, ""},
+		{"age 1 is refused", InitParams{CallbackURL: cb, UserID: "usr_1", MinAge: 1}, "INVALID_MIN_AGE"},
 		{"unknown purpose is refused before the age", InitParams{CallbackURL: cb, UserID: "usr_1", Purpose: "kyc"}, "INVALID_PURPOSE"},
 		{"unknown purpose is refused even with a valid age", InitParams{CallbackURL: cb, UserID: "usr_1", Purpose: "kyc", MinAge: 18}, "INVALID_PURPOSE"},
 		{"unknown purpose is refused before an invalid age", InitParams{CallbackURL: cb, UserID: "usr_1", Purpose: "kyc", MinAge: 30}, "INVALID_PURPOSE"},
@@ -163,7 +167,8 @@ func TestVerification_Init_LocalValidationMessages(t *testing.T) {
 		message string
 	}{
 		{InitParams{MinAge: 18}, "user_id is required: pass your own identifier for the person being verified"},
-		{InitParams{UserID: "usr_1", MinAge: 30}, "min_age must be between 12 and 25; it is rounded up to the next of 12, 15, 18, 21 or 25 (19 is enforced as 21). An id_verification takes no min_age."},
+		// The API's MinAgeErrorMessage (api internal/domain/models/min_age.go).
+		{InitParams{UserID: "usr_1", MinAge: 30}, "min_age must be a whole number from 12 to 25. An id_verification takes no min_age."},
 		{InitParams{UserID: "usr_1", Purpose: "id_verification", VerificationMode: "facial"}, "verification_mode facial cannot be combined with purpose id_verification, which always requires a document"},
 		{InitParams{UserID: "usr_1", Purpose: "kyc", MinAge: 18}, "purpose must be 'age_verification' or 'id_verification'"},
 	}
@@ -180,11 +185,11 @@ func TestVerification_Init_LocalValidationMessages(t *testing.T) {
 	}
 }
 
-// TestVerification_Init_SendsMinAgeAsGiven checks that the SDK does not round
-// MinAge itself: 19 goes on the wire as 19, and the API enforces band 21.
-// The user id goes exactly as given, spaces included.
+// TestVerification_Init_SendsMinAgeAsGiven checks that the SDK does not change
+// MinAge: 19 goes on the wire as 19, and the API stores 19. The user id goes
+// exactly as given, spaces included.
 //
-// Mutation caught: rounding to the band in the SDK, or trimming the user id
+// Mutation caught: changing the age in the SDK, or trimming the user id
 // before sending it.
 func TestVerification_Init_SendsMinAgeAsGiven(t *testing.T) {
 	client, mux, teardown := setup()
@@ -211,5 +216,61 @@ func TestVerification_Init_SendsMinAgeAsGiven(t *testing.T) {
 		MinAge:      19,
 	}); err != nil {
 		t.Fatalf("Init() error: %v", err)
+	}
+}
+
+// TestVerification_Init_MissingMinAgeRefusedByAPI covers an age verification
+// with MinAge 0 on a website that is not in Auto Mode. The SDK sends it (only
+// the API knows the website's mode), and the API's 400 INVALID_MIN_AGE
+// reaches the caller as the same *ValidationError a local refusal gives, with
+// the API's own message and Local() false.
+//
+// Mutation caught: refusing MinAge 0 locally again (no request, Local() true,
+// a different message); sending a min_age key of 0 instead of leaving it out.
+func TestVerification_Init_MissingMinAgeRefusedByAPI(t *testing.T) {
+	// The API's MinAgeRequiredMessage (api internal/domain/models/min_age.go).
+	const apiMessage = "min_age is required for age_verification unless the website uses Auto Mode (a content category): a whole number from 12 to 25"
+
+	client, mux, teardown := setup()
+	defer teardown()
+
+	var calls atomic.Int32
+	mux.HandleFunc("/"+apiVersion+"/init", func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Errorf("request body is not JSON: %v", err)
+		}
+		if _, ok := body["min_age"]; ok {
+			t.Errorf("body has min_age = %v, want no min_age key", body["min_age"])
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = fmt.Fprintf(w, `{"success":false,"error":{"code":"INVALID_MIN_AGE","message":%q},"meta":{"request_id":"req_min_age"}}`, apiMessage)
+	})
+
+	result, _, err := client.Verification.Init(context.Background(), &InitParams{
+		CallbackURL: "https://example.com/cb",
+		UserID:      "usr_1",
+	})
+	if result != nil {
+		t.Errorf("result = %+v, want nil", result)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("API calls = %d, want 1: a missing MinAge goes to the API", got)
+	}
+	var valErr *ValidationError
+	if !errors.As(err, &valErr) {
+		t.Fatalf("error = %T %v, want *ValidationError", err, err)
+	}
+	if valErr.Code != "INVALID_MIN_AGE" || valErr.Message != apiMessage {
+		t.Errorf("Code, Message = %q, %q; want INVALID_MIN_AGE and the API's message", valErr.Code, valErr.Message)
+	}
+	if valErr.Response == nil || valErr.Response.StatusCode != http.StatusBadRequest {
+		t.Errorf("Response = %+v, want status 400", valErr.Response)
+	}
+	if valErr.Local() || valErr.RequestID != "req_min_age" {
+		t.Errorf("Local() = %v, RequestID = %q; want false and req_min_age: the API refused it", valErr.Local(), valErr.RequestID)
 	}
 }

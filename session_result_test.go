@@ -287,14 +287,14 @@ func TestSessionResult_AgeBracket(t *testing.T) {
 		{
 			// A Xident ID reuse or an EU wallet presentation: the session
 			// passed on an age proven elsewhere, so its own age check did not
-			// run. The gate is the band the API stands behind.
+			// run. The gate is the age the API stands behind.
 			name:   "passed session, age check not performed, gate 21",
 			status: SessionStatusSuccess,
 			check:  AgeCheck{Gate: 21},
 			want:   intPtr(21),
 		},
 		{
-			// The same rule as ProvesAge: a failed session proves no band,
+			// The same rule as ProvesAge: a failed session proves no age,
 			// whatever its age check said.
 			name:   "failed session, age check passed, gate 21",
 			status: SessionStatusFailed,
@@ -528,7 +528,7 @@ func TestSessionResult_IDVerificationWithoutGate(t *testing.T) {
 		t.Errorf("Checks.Age.Gate = %d, want 0 (absent)", s.Checks.Age.Gate)
 	}
 	if b := s.AgeBracket(); b != nil {
-		t.Errorf("AgeBracket() = %d, want nil: an ID verification proves no age band", *b)
+		t.Errorf("AgeBracket() = %d, want nil: an ID verification proves no age", *b)
 	}
 
 	out, err := json.Marshal(s)

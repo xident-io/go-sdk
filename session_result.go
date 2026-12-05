@@ -101,7 +101,7 @@ type SessionResult struct {
 // is then the zero value (false) too, but that is NOT a meaningful "did not
 // pass" -- it means the check never ran. Always test Performed before making
 // a decision based on Passed. For the age, use AgeBracket() or ProvesAge():
-// a passed session can carry the age band with the age check itself not
+// a passed session can carry its age gate with the age check itself not
 // performed (a Xident ID reuse, an EU wallet presentation).
 type Checks struct {
 	// Liveness reports whether a liveness check ran and its outcome.
@@ -188,7 +188,13 @@ type AgeCheck struct {
 	Performed bool `json:"performed"`
 	Passed    bool `json:"passed"`
 
-	// Gate is the age band the session was held to (12, 15, 18, 21, or 25).
+	// Gate is the session's min_age as stored (12 to 25), whatever completed
+	// the session. A session started at 19 reports 19, also when the camera
+	// checked it with the 21 model, so a backend that requires 21 refuses it.
+	// In Auto Mode the gate differs per country (the highest of the local
+	// rule for the visitor's country, the content category's default where
+	// there is none, the website's saved minimum age and the init min_age).
+	//
 	// Use AgeBracket() or ProvesAge() rather than reading Gate directly: they
 	// also require a passed, non-test session. Gate is set even when
 	// Performed is false, for a Xident ID reuse or an EU wallet presentation.
@@ -271,8 +277,11 @@ func (s *SessionResult) IsTerminal() bool {
 	return s.Status.IsTerminal()
 }
 
-// AgeBracket returns the age band the session proved the user is above (12,
-// 15, 18, 21 or 25), or nil when it proved none. It follows the same rule as
+// AgeBracket returns the minimum age this result proves: Checks.Age.Gate of
+// a passed session, or nil when it proved none. For the current result shape
+// this is the session's min_age as stored, for example 19, so it is not
+// always one of 12, 15, 18, 21 or 25. The name is historical. It follows the
+// same rule as
 // ProvesAge, so the two never disagree: the session passed (IsVerified), it
 // is not a test-key result, and Checks.Age.Gate is present. ProvesAge(n) is
 // true exactly when AgeBracket() is not nil and is at least n.
@@ -280,11 +289,11 @@ func (s *SessionResult) IsTerminal() bool {
 // Like ProvesAge, it does not look at Checks.Age.Performed or Passed: a
 // Xident ID reuse and an EU wallet presentation pass with both false,
 // because that session ran no age check of its own, and their gate is the
-// band the API stands behind.
+// age the API stands behind.
 //
-// Nil, never 0, when there is no band: an ID verification passes with no
-// gate, and returning 0 would claim a proven age of 0. A failed session has
-// no band either, whatever its gate. A test-key result (Test) is nil here;
+// Nil, never 0, when there is no gate: an ID verification passes with no
+// gate, and returning 0 would claim a proven age of 0. A failed session
+// proves no age either, whatever its gate. A test-key result (Test) is nil here;
 // use AgeBracketAllowingTest in local development with a test key.
 func (s *SessionResult) AgeBracket() *int {
 	if s.Test {
@@ -293,7 +302,7 @@ func (s *SessionResult) AgeBracket() *int {
 	return s.ageBracketIgnoringTest()
 }
 
-// AgeBracketAllowingTest is AgeBracket that also reports the band of a
+// AgeBracketAllowingTest is AgeBracket that also reports the gate of a
 // test-key result. The same rule as ProvesAgeAllowingTest: only for local
 // development, never in production code.
 func (s *SessionResult) AgeBracketAllowingTest() *int {
@@ -320,9 +329,14 @@ func (s *SessionResult) ageBracketIgnoringTest() *int {
 // verdict and the gate are what the API stands behind.
 //
 // Pass the age YOUR site requires, from your own server config, never a
-// value from the request. Xident enforces the band at or above the age you
-// sent to Init (19 is enforced as 21), so a session started with your
-// required age has a gate of that age or higher and passes.
+// value from the request. The gate is the MinAge you sent to Init, stored
+// exactly (19 stays 19), so a session started with your required age has a
+// gate of that age and passes. A session started at 19 does not prove 21.
+//
+// In Auto Mode, pass the lowest age your backend itself accepts, or compare
+// Checks.Age.Gate with your own rule for the visitor's country. A higher
+// value only refuses visitors the session passed; it never lets one
+// through. Never pass 0.
 //
 // It returns false for:
 //   - a result that did not pass;

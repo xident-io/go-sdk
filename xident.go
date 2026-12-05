@@ -10,7 +10,7 @@
 //	result, _, err := client.Verification.Init(ctx, &xident.InitParams{
 //	    CallbackURL: "https://example.com/callback",
 //	    UserID:      userID,         // required: your own id for the person
-//	    MinAge:      requiredMinAge, // 12 to 25, rounded up to the next band
+//	    MinAge:      requiredMinAge, // 12 to 25, checked exactly on a document (19 stays 19)
 //	})
 //	// Redirect the browser to result.VerifyURL.
 //

@@ -378,8 +378,9 @@ func ExampleVerificationService_Init() {
 		// Required. https only, except http://localhost while developing.
 		CallbackURL: "https://example.com/xident/callback",
 
-		// Required for an age verification: 12 to 25. Xident rounds it up to
-		// the next of 12, 15, 18, 21 or 25, so 19 is enforced as 21.
+		// For an age verification: 12 to 25, unless the website uses Auto
+		// Mode. Checked exactly on a document (19 stays 19); the camera check
+		// starts from the next of 12, 15, 18, 21 or 25 at or above it.
 		MinAge: 18,
 
 		// Required. Your own id for the person; it comes back on the
@@ -478,8 +479,9 @@ func ExampleSessionResult_AgeBracket() {
 		},
 	}
 
-	// The bracket is the threshold the user was proven to be ABOVE (12, 15,
-	// 18, 21 or 25), not their age. Xident never hands back a date of birth.
+	// The bracket is the minimum age the user was proven to have reached:
+	// the session's min_age as stored (for example 18 or 19), not their age.
+	// Xident never hands back a date of birth.
 	if bracket := session.AgeBracket(); bracket != nil {
 		fmt.Printf("proven over %d, via %s\n", *bracket, session.Method())
 	}

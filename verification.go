@@ -19,12 +19,15 @@ type VerificationService service
 
 // InitParams contains the parameters for creating a verification session.
 //
-// CallbackURL and UserID are always required. MinAge is required for an age
-// verification (the default Purpose) and must be left at 0 for an ID
-// verification. Init checks these rules before it sends anything, and
-// answers a broken rule with a *ValidationError carrying the same code the
-// API would answer (MISSING_USER_ID, INVALID_MIN_AGE or
-// INVALID_VERIFICATION_MODE).
+// CallbackURL and UserID are always required. MinAge is a whole number from
+// 12 to 25 for an age verification (the default Purpose), unless the website
+// uses Auto Mode, and must be left at 0 for an ID verification. Init checks
+// these rules before it sends anything, and answers a broken rule with a
+// *ValidationError carrying the same code the API would answer
+// (MISSING_USER_ID, INVALID_MIN_AGE or INVALID_VERIFICATION_MODE). A MinAge
+// left at 0 on an age verification is the one case Init cannot judge: only
+// the API knows whether the website uses Auto Mode, so Init sends it and the
+// API answers.
 //
 // Init needs a server key (sk_live_, sk_test_, ak_live_ or ak_test_). A
 // public key (pk_) gets 403 SECRET_KEY_REQUIRED. Never put a server key in a
@@ -50,10 +53,20 @@ type InitParams struct {
 	// (For the separate, optional signed-webhook feature, see WebhookService.)
 	CallbackURL string `json:"callback_url"`
 
-	// MinAge is required for an age verification: a whole number from 12 to
-	// 25. Xident rounds it up to the next of 12, 15, 18, 21 or 25 and enforces
-	// that band, so 19 is enforced as 21. The SDK sends the value as given;
-	// the API does the rounding.
+	// MinAge, for an age verification: a whole number from 12 to 25, unless
+	// the website uses Auto Mode (a content category). Xident stores it
+	// exactly: an ID document is checked at that age, and the camera check
+	// starts from the next of 12, 15, 18, 21 or 25 at or above it; the
+	// strictness setting and country rules can make it use an older model
+	// age. So 19 is checked at 19 on a document and from 21 on the camera. The
+	// SDK sends the value as given.
+	//
+	// In Auto Mode you may leave it at 0: the session then uses the highest of
+	// three ages: the local rule for the visitor's country (the content
+	// category's default where there is none), the website's own saved
+	// minimum age, and a MinAge you send, so a MinAge you send can only raise
+	// it. Without Auto Mode the API refuses a missing MinAge with
+	// INVALID_MIN_AGE. Xident recommends Auto Mode without MinAge.
 	//
 	// An ID verification (Purpose "id_verification") takes no MinAge: leave it
 	// at 0. Any other value is refused with INVALID_MIN_AGE.
@@ -142,7 +155,9 @@ const (
 // Init checks UserID, MinAge, Purpose and VerificationMode before it sends
 // anything (see InitParams). A broken rule returns a *ValidationError with
 // the API's code, a synthetic 400 Response and Local() true, and no request
-// is made.
+// is made. A MinAge left at 0 on an age verification is sent: the API accepts
+// it for a website in Auto Mode, and refuses it otherwise with
+// INVALID_MIN_AGE (a *ValidationError with Local() false).
 //
 //	result, resp, err := client.Verification.Init(ctx, &xident.InitParams{
 //	    CallbackURL: "https://example.com/xident/callback",
@@ -183,8 +198,9 @@ const (
 	verificationModeFacial = "facial"
 
 	// minAgeFloor and minAgeCeiling bound MinAge for an age verification.
-	// The browser age models decide only the bands 12, 15, 18, 21 and 25, so
-	// an age outside 12 to 25 cannot be enforced as asked.
+	// The browser age models decide only 12, 15, 18, 21 and 25, so the API
+	// refuses an age outside 12 to 25. Inside it, the API stores the age
+	// exactly.
 	minAgeFloor   = 12
 	minAgeCeiling = 25
 
@@ -197,7 +213,7 @@ const (
 
 	msgMissingUserID  = "user_id is required: pass your own identifier for the person being verified"
 	msgInvalidPurpose = "purpose must be 'age_verification' or 'id_verification'"
-	msgInvalidMinAge  = "min_age must be between 12 and 25; it is rounded up to the next of 12, 15, 18, 21 or 25 (19 is enforced as 21). An id_verification takes no min_age."
+	msgInvalidMinAge  = "min_age must be a whole number from 12 to 25. An id_verification takes no min_age."
 	msgFacialWithID   = "verification_mode facial cannot be combined with purpose id_verification, which always requires a document"
 )
 
@@ -205,6 +221,11 @@ const (
 // MinAge and VerificationMode, in the API's order. An empty Purpose is an age
 // verification; any other value than the two purposes is refused.
 // It returns nil or a local *ValidationError (see newLocalValidationError).
+//
+// A MinAge of 0 on an age verification is not refused here: a website in
+// Auto Mode may leave it out, and only the API knows whether the website is
+// in Auto Mode. The API refuses it for any other website with
+// INVALID_MIN_AGE, so no session can start without an age.
 func (p *InitParams) validate() error {
 	if strings.TrimSpace(p.UserID) == "" {
 		return newLocalValidationError(codeMissingUserID, msgMissingUserID)
@@ -221,7 +242,7 @@ func (p *InitParams) validate() error {
 		}
 		return nil
 	}
-	if p.MinAge < minAgeFloor || p.MinAge > minAgeCeiling {
+	if p.MinAge != 0 && (p.MinAge < minAgeFloor || p.MinAge > minAgeCeiling) {
 		return newLocalValidationError(codeInvalidMinAge, msgInvalidMinAge)
 	}
 	return nil

@@ -85,7 +85,7 @@ func main() {
         result, _, err := client.Verification.Init(r.Context(), &xident.InitParams{
             CallbackURL: "https://yoursite.com/callback", // browser returns here
             UserID:      userID,         // required: your own id for the person
-            MinAge:      requiredMinAge, // 12 to 25, rounded up to the next band
+            MinAge:      requiredMinAge, // 12 to 25, checked exactly on a document (19 stays 19)
         })
         if err != nil {
             http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -143,6 +143,14 @@ func signedInUserID(r *http.Request) string {
    your site needs (`ProvesAge(requiredMinAge)`: `checks.age.gate` at or
    above your own required age; an ID verification has no gate and proves no
    age), and belong to the user you started it for (`ExternalUserID`).
+   `checks.age.gate` is the session's `min_age` as stored, whatever completed
+   the session. A session started at 19 reports 19, also when the camera
+   checked it with the 21 model, so a backend that requires 21 refuses it. In
+   Auto Mode the gate differs per country (the highest of the local rule for
+   the visitor's country, the content category's default where there is
+   none, the website's saved minimum age and the init `min_age`): pass the
+   lowest age your backend itself accepts, or compare `checks.age.gate` with
+   your own rule for the visitor's country. Never pass 0.
 
 > Signed server-to-server webhooks are a **separate, optional** feature — see
 > [Webhooks (optional server-to-server)](#webhooks-optional-server-to-server)
@@ -176,7 +184,7 @@ a browser or a mobile app.
 |-----------|------|----------|-------------|
 | `CallbackURL` | string | Yes | Browser GET redirect target; widget returns here with `?status`, `token` (xtk_), `user_id`. HTTPS required (http OK for localhost) |
 | `UserID` | string | Yes | Your own identifier for the person being verified. It comes back on the callback (`user_id`) and in the result (`ExternalUserID`). Sent exactly as given |
-| `MinAge` | int | For `age_verification` | A whole number from 12 to 25. Xident rounds it up to the next of 12, 15, 18, 21 or 25 and enforces that band, so 19 is enforced as 21. An `id_verification` takes no `MinAge` (leave it at 0) |
+| `MinAge` | int | For `age_verification`, unless the website uses Auto Mode | A whole number from 12 to 25, unless the website uses Auto Mode (a content category). Xident stores it exactly: an ID document is checked at that age, and the camera check starts from the next of 12, 15, 18, 21 or 25 at or above it; the strictness setting and country rules can make it use an older model age. So 19 is checked at 19 on a document and from 21 on the camera. In Auto Mode you may leave it at 0: the session then uses the highest of three ages: the local rule for the visitor's country (the content category's default where there is none), the website's own saved minimum age, and a `MinAge` you send, so a `MinAge` you send can only raise it. Without Auto Mode the API refuses a missing `MinAge` with `INVALID_MIN_AGE`. An `id_verification` takes no `MinAge` (leave it at 0). Xident recommends Auto Mode without `MinAge` |
 | `SuccessURL` | string | No | Redirect on success |
 | `FailedURL` | string | No | Redirect on failure |
 | `Theme` | string | No | `light`, `dark`, `system` |
@@ -200,7 +208,7 @@ is made:
 |------|------|
 | `MISSING_USER_ID` | `UserID` is empty or only spaces |
 | `INVALID_PURPOSE` | `Purpose` is set to anything but `age_verification` or `id_verification` |
-| `INVALID_MIN_AGE` | an age verification with `MinAge` outside 12 to 25 (0 included), or an ID verification with a `MinAge` other than 0 |
+| `INVALID_MIN_AGE` | an age verification with a `MinAge` other than 0 outside 12 to 25, or an ID verification with a `MinAge` other than 0. A `MinAge` of 0 on an age verification is sent: the API accepts it in Auto Mode and refuses it otherwise with `INVALID_MIN_AGE` (then `Local()` is false) |
 | `INVALID_VERIFICATION_MODE` | `Purpose: "id_verification"` with `VerificationMode: "facial"` |
 
 The API itself also answers these 400 codes: `INVALID_USER_ID` (the user id is
@@ -387,8 +395,8 @@ session.ProvesAge(18) // true only if the session passed AND Checks.Age.Gate >= 
 session.ProvesAgeAllowingTest(18) // the same, but a test-key result counts:
                                   // local development with a test key only
 session.Test          // true for a test-key verdict, which grants nothing
-session.AgeBracket()  // *int: 12, 15, 18, 21, or 25 -- the same rule as ProvesAge: a passed, non-test session with a gate, else nil
-                      // (an id_verification tests no age band, so it is nil there)
+session.AgeBracket()  // *int: the minimum age proven (checks.age.gate, for example 19) -- the same rule as ProvesAge: a passed, non-test session with a gate, else nil
+                      // (an id_verification has no gate, so it is nil there)
 session.Method()      // string: "full" | "age_check" | "xident_id" | "eu_wallet"
 
 // The full per-check breakdown is also available directly:

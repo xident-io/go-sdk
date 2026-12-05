@@ -338,3 +338,28 @@ func TestWebhookEvent_SessionResult_BadData(t *testing.T) {
 		t.Fatalf("SessionResult() = %+v, nil; want an error", result)
 	}
 }
+
+// TestSessionResult_ProvesAge_ExactGate19 covers a session started with
+// MinAge 19. Since api 53764a0b (2026-11-16) the API stores the age exactly
+// and reports it as checks.age.gate, so the result carries gate 19, not 21,
+// also when the camera checked it with the 21 model.
+//
+// Mutations caught: an SDK that raised the gate to the next of 12, 15, 18, 21
+// or 25 (19 would then prove 21); comparing with > instead of >=.
+func TestSessionResult_ProvesAge_ExactGate19(t *testing.T) {
+	s := readResultFixture(t, "testdata/tenant_result_v1.golden.json")
+	s.Checks.Age.Gate = 19
+
+	if !s.ProvesAge(19) {
+		t.Error("ProvesAge(19) = false, want true: the gate is 19")
+	}
+	if !s.ProvesAge(18) {
+		t.Error("ProvesAge(18) = false, want true: 19 is above 18")
+	}
+	if s.ProvesAge(21) {
+		t.Error("ProvesAge(21) = true, want false: a session at 19 does not prove 21")
+	}
+	if b := s.AgeBracket(); b == nil || *b != 19 {
+		t.Errorf("AgeBracket() = %v, want 19", b)
+	}
+}
