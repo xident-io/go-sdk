@@ -115,8 +115,9 @@ func main() {
 		result, _, err := client.Verification.Init(r.Context(), &xident.InitParams{
 			// The browser is redirected back to CallbackURL when the flow ends.
 			CallbackURL: "https://example.com/callback",
-			// The age this site needs, from the server. Xident rounds it up
-			// to the next of 12, 15, 18, 21 or 25 (19 is enforced as 21).
+			// The age this site needs, from the server: 12 to 25. Checked
+			// exactly on a document (19 stays 19); the camera check starts
+			// from the next of 12, 15, 18, 21 or 25 at or above it.
 			MinAge: requiredMinAge,
 			// UserID is required: the signed-in user's id, from the server.
 			UserID: userID,
