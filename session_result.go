@@ -64,6 +64,18 @@ type SessionResult struct {
 	// ExternalUserID is the consumer-provided user ID from the init call.
 	ExternalUserID string `json:"external_user_id,omitempty"`
 
+	// WebsitePublicKey is the public key of the website (project) that
+	// started the session: pk_live_... or pk_test_..., or the akp_... key of
+	// the grant for a session started with an agent OAuth token. When it is
+	// not empty, check that it equals your own public key.
+	//
+	// "" means the key was absent. The API sends it on every result read and
+	// on every webhook first queued since the API added it. It is
+	// absent on a webhook delivery first queued before that, and on that
+	// delivery's retries and resends. Absent never means another website:
+	// then rely on the key or webhook secret you used.
+	WebsitePublicKey string `json:"website_public_key,omitempty"`
+
 	// Checks is the per-method breakdown of what ran and whether it passed.
 	Checks Checks `json:"checks"`
 

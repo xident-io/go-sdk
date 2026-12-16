@@ -143,6 +143,12 @@ func signedInUserID(r *http.Request) string {
    your site needs (`ProvesAge(requiredMinAge)`: `checks.age.gate` at or
    above your own required age; an ID verification has no gate and proves no
    age), and belong to the user you started it for (`ExternalUserID`).
+   When `WebsitePublicKey` is not empty, it must also equal your own public
+   key (`pk_live_...` or `pk_test_...`; for a session started with an agent
+   OAuth token, the `akp_...` key of its grant). It is empty on a webhook
+   delivery first queued before the API added the field, and on that
+   delivery's retries and resends. Empty never means another website: then
+   rely on the key or webhook secret you used.
    `checks.age.gate` is the session's `min_age` as stored, whatever completed
    the session. A session started at 19 reports 19, also when the camera
    checked it with the 21 model, so a backend that requires 21 refuses it. In
@@ -509,7 +515,7 @@ setting and a live key.
 - **Server key**: `Init` needs a server key (`sk_*` or `ak_*`); a public key (`pk_*`) gets 403 `SECRET_KEY_REQUIRED`. Never expose a server key in a browser or a mobile app
 - **TLS 1.2+**: Enforced on all API calls
 - **Webhooks**: Always verify signatures (constant-time HMAC comparison)
-- **Verification tokens**: Always re-verify server-side. Never trust URL params alone. Check that the result proves the age you need (`ProvesAge`) and that `ExternalUserID` is the user you started it for; take both from your server, never from the request.
+- **Verification tokens**: Always re-verify server-side. Never trust URL params alone. Check that the result proves the age you need (`ProvesAge`) and that `ExternalUserID` is the user you started it for; take both from your server, never from the request. When `WebsitePublicKey` is not empty, check that it is your own public key.
 - **Context**: Pass `context.Context` for cancellation and deadlines
 
 ## Testing
