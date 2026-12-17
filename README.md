@@ -76,6 +76,9 @@ import (
 // it from a request.
 const requiredMinAge = 18
 
+// ourPublicKey is YOUR website's public key (pk_live_... or pk_test_...).
+const ourPublicKey = "pk_live_xxx"
+
 func main() {
     client := xident.NewClient("sk_live_xxx") // or an agent key, ak_live_xxx
 
@@ -107,8 +110,11 @@ func main() {
             return
         }
         // Grant access only when the result proves the age THIS site needs
-        // AND belongs to THIS signed-in user (not to whoever earned the token).
-        if session.ProvesAge(requiredMinAge) && session.ExternalUserID == signedInUserID(r) {
+        // AND belongs to THIS signed-in user (not to whoever earned the token)
+        // AND, when it names a website, names yours. Empty is an old webhook
+        // delivery, never another website.
+        forThisWebsite := session.WebsitePublicKey == "" || session.WebsitePublicKey == ourPublicKey
+        if session.ProvesAge(requiredMinAge) && session.ExternalUserID == signedInUserID(r) && forThisWebsite {
             fmt.Fprintln(w, "Verified!")
             return
         }
@@ -144,11 +150,19 @@ func signedInUserID(r *http.Request) string {
    above your own required age; an ID verification has no gate and proves no
    age), and belong to the user you started it for (`ExternalUserID`).
    When `WebsitePublicKey` is not empty, it must also equal your own public
-   key (`pk_live_...` or `pk_test_...`; for a session started with an agent
-   OAuth token, the `akp_...` key of its grant). It is empty on a webhook
-   delivery first queued before the API added the field, and on that
-   delivery's retries and resends. Empty never means another website: then
-   rely on the key or webhook secret you used.
+   key (`pk_live_...` or `pk_test_...`). It is empty on a webhook delivery
+   first queued before the API added the field, and on that delivery's
+   retries and resends. Empty never means another website: then rely on the
+   key or webhook secret you used.
+   For a session started with an agent OAuth access token (`xat_...`), the
+   value is the `akp_...` public key of the key that the token's grant
+   created. It never equals a website's `pk_` key, nor the key of another
+   grant (a new consent creates a new grant with a new `akp_` key). A result
+   read with an `xat_` token finds only sessions of the token's own grant
+   (any other session answers 404), so such a result always carries that
+   grant's key. To compare it, the agent can read the same key in the
+   `api_key` field of `GET /verify/v1/init/{token}` for the init token it
+   received, until that token expires 10 minutes after the init.
    `checks.age.gate` is the session's `min_age` as stored, whatever completed
    the session. A session started at 19 reports 19, also when the camera
    checked it with the 21 model, so a backend that requires 21 refuses it. In
@@ -255,10 +269,12 @@ if event.Type == "session.success" {
         http.Error(w, "Invalid payload", 400)
         return
     }
-    // The same decision as the callback: the age YOUR site requires, and a
-    // user your server started a verification for. A success alone is not
-    // enough: an ID verification passes without proving any age.
-    if result.ProvesAge(requiredMinAge) && startedFor(result.ExternalUserID) {
+    // The same decision as the callback: the age YOUR site requires, a user
+    // your server started a verification for, and your website when the
+    // result names one. A success alone is not enough: an ID verification
+    // passes without proving any age.
+    forThisWebsite := result.WebsitePublicKey == "" || result.WebsitePublicKey == ourPublicKey
+    if result.ProvesAge(requiredMinAge) && startedFor(result.ExternalUserID) && forThisWebsite {
         // grant access to result.ExternalUserID
     }
 }
@@ -488,7 +504,10 @@ func main() {
             http.Error(w, fmt.Sprintf("Failed: %v", err), 500)
             return
         }
-        if session.ProvesAge(requiredMinAge) && session.ExternalUserID == signedInUserID(r) {
+        // ourPublicKey is your own constant too: empty is an old webhook
+        // delivery, never another website.
+        forThisWebsite := session.WebsitePublicKey == "" || session.WebsitePublicKey == ourPublicKey
+        if session.ProvesAge(requiredMinAge) && session.ExternalUserID == signedInUserID(r) && forThisWebsite {
             fmt.Fprintln(w, "Age verified!")
             return
         }
