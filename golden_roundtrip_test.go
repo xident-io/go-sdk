@@ -30,8 +30,22 @@ import (
 // byte-identical assertion would be a different (and flakier) test in every
 // language. Structural comparison of the decoded maps is the property that
 // actually matters — no field the API sent may vanish on the way through.
+//
+// It reads every fixture that holds a key the base golden omits: the base
+// golden alone never carries website_public_key, so a struct that forgot that
+// field would pass on it.
 func TestGoldenRoundTripDropsNothing(t *testing.T) {
-	raw, err := os.ReadFile("testdata/tenant_result_v1.golden.json")
+	for _, fixture := range []string{
+		"testdata/tenant_result_v1.golden.json",
+		"testdata/tenant_result_v1_website.golden.json",
+	} {
+		t.Run(fixture, func(t *testing.T) { assertRoundTripDropsNothing(t, fixture) })
+	}
+}
+
+func assertRoundTripDropsNothing(t *testing.T, fixture string) {
+	t.Helper()
+	raw, err := os.ReadFile(fixture)
 	if err != nil {
 		t.Fatalf("read golden: %v", err)
 	}
