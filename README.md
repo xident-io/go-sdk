@@ -327,9 +327,9 @@ whom a reviewer passed never gets in.
 - Find the person with `external_user_id`, or the session with `token`.
 - `session.expired` comes when nobody decides in time, and also when the new
   photos never came.
-- A person can have more than one session. Keep the token of the newest one, and
-  ignore events of the older ones. Otherwise a late `session.expired` of the old
-  session can take away the access that the new one gave.
+- A person can have more than one session. A yes for any of them counts, also for
+  an older one. An expired or canceled session never takes access away, and a
+  fail does so only when it is about the newest session and came after the yes.
 
 ### Face 2FA
 
