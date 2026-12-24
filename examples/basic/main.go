@@ -136,6 +136,8 @@ func main() {
 
 	// Callback: the widget redirects the browser here after verification with
 	//   ?status=success|failed|canceled&token=xtk_...&user_id=...
+	// and xident_review=pending when the visitor left while a person still checks
+	// the document. Ignore a parameter that you do not know.
 	// Decide server-side from the result -- never from the query params.
 	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
 		userID, ok := sessions.userID(r)
@@ -170,9 +172,14 @@ func main() {
 		}
 		verified := provesAge && session.ExternalUserID == userID
 
+		// A person still checks the document. Do not start a new check: the
+		// decision comes to this same token, and as a webhook.
+		underReview := session.Status == xident.SessionStatusPendingTenantReview
+
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"verified": verified,
+			"verified":     verified,
+			"under_review": underReview,
 		})
 	})
 

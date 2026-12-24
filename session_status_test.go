@@ -32,6 +32,10 @@ func TestSessionStatusWireValues(t *testing.T) {
 		{SessionStatusFailed, "failed"},
 		{SessionStatusCanceled, "canceled"},
 		{SessionStatusClaimed, "claimed"},
+		{SessionStatusExpired, "expired"},
+		{SessionStatusPendingTenantReview, "pending_tenant_review"},
+		{SessionStatusAwaitingRetake, "awaiting_retake"},
+		{SessionStatusRetaken, "retaken"},
 	} {
 		if string(tt.status) != tt.want {
 			t.Errorf("wire value = %q, want %q", string(tt.status), tt.want)
@@ -89,6 +93,67 @@ func TestSessionStatusUnmarshalNormalisesLegacyValue(t *testing.T) {
 				t.Errorf("IsVerified() = %v, want %v", gotV, tt.verified)
 			}
 		})
+	}
+}
+
+// Every word that the API can send, and what the two helpers say to it. The four
+// words of a review had no constant, and IsPending and IsTerminal were both false
+// for them: a site that waited for one of the two waited for ever, also on a
+// session that was over.
+func TestEveryWordOfTheAPIIsPendingOrTerminal(t *testing.T) {
+	for _, tt := range []struct {
+		wire     string
+		want     SessionStatus
+		terminal bool
+	}{
+		{"pending", SessionStatusPending, false},
+		{"in_progress", SessionStatusInProgress, false},
+		{"pending_tenant_review", SessionStatusPendingTenantReview, false},
+		{"awaiting_retake", SessionStatusAwaitingRetake, false},
+		{"success", SessionStatusSuccess, true},
+		{"failed", SessionStatusFailed, true},
+		{"canceled", SessionStatusCanceled, true},
+		{"claimed", SessionStatusClaimed, true},
+		{"expired", SessionStatusExpired, true},
+		{"retaken", SessionStatusRetaken, true},
+	} {
+		t.Run(tt.wire, func(t *testing.T) {
+			var r SessionResult
+			if err := json.Unmarshal([]byte(`{"token":"xtk_a","status":"`+tt.wire+`"}`), &r); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if r.Status != tt.want {
+				t.Errorf("Status = %q, want %q", r.Status, tt.want)
+			}
+			if got := r.IsTerminal(); got != tt.terminal {
+				t.Errorf("IsTerminal() = %v, want %v", got, tt.terminal)
+			}
+			if got := r.IsPending(); got == tt.terminal {
+				t.Errorf("IsPending() = %v, want %v", got, !tt.terminal)
+			}
+			// None of the new words is a pass or a refusal.
+			if got := r.IsVerified(); got != (tt.wire == "success") {
+				t.Errorf("IsVerified() = %v", got)
+			}
+			if got := r.IsFailed(); got != (tt.wire == "failed") {
+				t.Errorf("IsFailed() = %v", got)
+			}
+		})
+	}
+}
+
+// The result says that a review is open, not the address: anyone can edit an
+// address. So the examples ask the result, after they read it.
+func TestExamplesShowAReview(t *testing.T) {
+	for _, name := range []string{"basic", "echo", "fiber", "gin"} {
+		code, err := os.ReadFile(filepath.Join("examples", name, "main.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, afterRead, found := strings.Cut(string(code), ".GetResult(")
+		if !found || !strings.Contains(afterRead, "session.Status == xident.SessionStatusPendingTenantReview") {
+			t.Errorf("examples/%s does not ask the result for an open review", name)
+		}
 	}
 }
 

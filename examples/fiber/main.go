@@ -133,6 +133,8 @@ func main() {
 
 	// Callback: the widget redirects the browser here with
 	//   ?status=success|failed|canceled&token=xtk_...&user_id=...
+	// and xident_review=pending when the visitor left while a person still checks
+	// the document. Ignore a parameter that you do not know.
 	// Decide server-side from the result -- never from the query params.
 	app.Get("/callback", func(c *fiber.Ctx) error {
 		userID, ok := sessions.userID(c)
@@ -160,7 +162,11 @@ func main() {
 		}
 		verified := provesAge && session.ExternalUserID == userID
 
-		return c.JSON(fiber.Map{"verified": verified})
+		// A person still checks the document. Do not start a new check: the
+		// decision comes to this same token, and as a webhook.
+		underReview := session.Status == xident.SessionStatusPendingTenantReview
+
+		return c.JSON(fiber.Map{"verified": verified, "under_review": underReview})
 	})
 
 	// Webhook handler. OPTIONAL, separate feature -- not part of the core

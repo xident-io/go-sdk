@@ -100,6 +100,7 @@ func main() {
 
     // Step 2: the widget redirects the browser back here with query params:
     //   ?status=success|failed|canceled&token=xtk_...&user_id=...
+    // and xident_review=pending when the visitor left during a review.
     // Decide server-side from the result (NEVER from the URL params).
     http.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
         token := r.URL.Query().Get("token") // the RESULT token (xtk_...)
@@ -116,6 +117,12 @@ func main() {
         forThisWebsite := session.WebsitePublicKey == "" || session.WebsitePublicKey == ourPublicKey
         if session.ProvesAge(requiredMinAge) && session.ExternalUserID == signedInUserID(r) && forThisWebsite {
             fmt.Fprintln(w, "Verified!")
+            return
+        }
+        // A person still checks the document. Do not start a new check: the
+        // decision comes to this same token, and as a webhook.
+        if session.Status == xident.SessionStatusPendingTenantReview {
+            fmt.Fprintln(w, "A person still checks your document")
             return
         }
         http.Error(w, "Not verified", http.StatusForbidden)
@@ -141,8 +148,11 @@ func signedInUserID(r *http.Request) string {
 3. The user completes verification on `verify.xident.io` (liveness + age check).
 4. The widget redirects the browser back to your `callback_url` with query
    params: `?status=success|failed|canceled`, `token=xtk_…` (the **result**
-   token, different from the init token), and `user_id`. This is a plain
-   browser GET redirect, **not** a signed webhook.
+   token, different from the init token), and `user_id`. When the visitor left
+   while a person still checks the document, `status` is `canceled` and there is
+   also `xident_review=pending`. Ignore a parameter that you do not know: a later
+   release can add one. This is a plain browser GET redirect, **not** a signed
+   webhook.
 5. Your backend reads `token` from the query string and calls
    `GET /verify/v1/result/{token}` (via `GetResult`) to fetch the outcome.
 6. You decide on the server, from the result: it must pass, prove the age
@@ -407,8 +417,8 @@ session, _, _ := client.Verification.GetResult(ctx, token)
 
 session.IsVerified()  // true if status == "success" (the user PASSED)
 session.IsFailed()    // true if status == "failed"
-session.IsPending()   // true if status == "pending" or "in_progress"
-session.IsTerminal()  // true if completed, failed, canceled, or claimed
+session.IsPending()   // true while there is no outcome yet (see the table of statuses)
+session.IsTerminal()  // true if no more changes are possible
 
 session.ProvesAge(18) // true only if the session passed AND Checks.Age.Gate >= 18
                        // (false for an id_verification: it has no gate; true for
@@ -460,7 +470,24 @@ if dm != nil && dm.Passed {
 `Checks.DataMatch` is nil when the check was not performed (no `Expected`,
 no document read). Gate on `dm != nil && dm.Passed`; that fails closed.
 
-Session statuses: `pending`, `in_progress`, `completed`, `failed`, `canceled`, `claimed`.
+## Session Statuses
+
+`session.Status` is a `SessionStatus` with one of these values:
+
+| Constant | Value | `IsPending()` | `IsTerminal()` |
+|----------|-------|---------------|----------------|
+| `SessionStatusPending`, `SessionStatusInProgress` | `pending`, `in_progress` | true | false |
+| `SessionStatusPendingTenantReview` | `pending_tenant_review`: a person checks the document | true | false |
+| `SessionStatusAwaitingRetake` | `awaiting_retake`: the reviewer asked the visitor to try again | true | false |
+| `SessionStatusSuccess`, `SessionStatusFailed`, `SessionStatusCanceled`, `SessionStatusClaimed` | `success`, `failed`, `canceled`, `claimed` | false | true |
+| `SessionStatusExpired` | `expired`: the session ran out of time | false | true |
+| `SessionStatusRetaken` | `retaken`: a retake replaced this session, read the new one | false | true |
+
+The constants for `pending_tenant_review`, `awaiting_retake`, `expired` and
+`retaken` are new. The SDK always passed these four words on, but `IsPending()`
+and `IsTerminal()` were both false for them. A value that this SDK does not know
+is passed on as it is, and both are false for it: so give a `switch` on
+`session.Status` a `default`.
 
 ## Retry Behavior
 
@@ -491,6 +518,7 @@ func main() {
 
     // callback_url: the widget redirects the browser back here with
     //   ?status=success|failed|canceled&token=xtk_...&user_id=...
+    // and xident_review=pending when the visitor left during a review.
     mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
         token := r.URL.Query().Get("token") // the xtk_ result token
         if token == "" {
@@ -509,6 +537,12 @@ func main() {
         forThisWebsite := session.WebsitePublicKey == "" || session.WebsitePublicKey == ourPublicKey
         if session.ProvesAge(requiredMinAge) && session.ExternalUserID == signedInUserID(r) && forThisWebsite {
             fmt.Fprintln(w, "Age verified!")
+            return
+        }
+        // A person still checks the document. Do not start a new check: the
+        // decision comes to this same token, and as a webhook.
+        if session.Status == xident.SessionStatusPendingTenantReview {
+            fmt.Fprintln(w, "A person still checks your document")
             return
         }
         http.Error(w, "Not verified", http.StatusForbidden)

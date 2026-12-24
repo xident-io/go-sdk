@@ -53,6 +53,25 @@ const (
 	// SessionStatusClaimed means the verification result has been retrieved
 	// by the consumer and the token is spent.
 	SessionStatusClaimed SessionStatus = "claimed"
+
+	// SessionStatusExpired means the session ran out of time before it
+	// finished. Terminal.
+	SessionStatusExpired SessionStatus = "expired"
+
+	// SessionStatusPendingTenantReview means a document waits for a person's
+	// review. Not terminal: the decision turns it into SessionStatusSuccess or
+	// SessionStatusFailed, or into SessionStatusAwaitingRetake. Show the
+	// visitor "under review", and do not start a new session.
+	SessionStatusPendingTenantReview SessionStatus = "pending_tenant_review"
+
+	// SessionStatusAwaitingRetake means the reviewer asked the person to try
+	// again. Not terminal: a new session (the retake) is created, and this one
+	// becomes SessionStatusRetaken.
+	SessionStatusAwaitingRetake SessionStatus = "awaiting_retake"
+
+	// SessionStatusRetaken means a retake replaced this session. Terminal:
+	// read the result of the new session instead.
+	SessionStatusRetaken SessionStatus = "retaken"
 )
 
 // legacyStatusSuccess is the value this verdict carried before July 2026.
@@ -92,7 +111,8 @@ func (s *SessionStatus) UnmarshalJSON(data []byte) error {
 // no further changes are possible.
 func (s SessionStatus) IsTerminal() bool {
 	switch s {
-	case SessionStatusSuccess, SessionStatusFailed, SessionStatusCanceled, SessionStatusClaimed:
+	case SessionStatusSuccess, SessionStatusFailed, SessionStatusCanceled, SessionStatusClaimed,
+		SessionStatusExpired, SessionStatusRetaken:
 		return true
 	default:
 		return false
