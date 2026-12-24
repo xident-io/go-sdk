@@ -187,27 +187,31 @@ const tryAgain = "We cannot read your result right now. Please open this page ag
 // it say. The address itself answers nothing: anyone can edit one. A review is no
 // pass, new photos are no refusal, and an unread result is neither.
 func TestExamplesAnswerTheVisitor(t *testing.T) {
-	for name, words := range map[string]struct{ signIn, unread, stranger, answer string }{
+	for name, words := range map[string]struct{ signIn, noToken, unread, stranger, answer string }{
 		"basic": {
 			`http.Error(w, "Sign in first", http.StatusUnauthorized) return }`,
+			`http.Error(w, "Missing token", 400) return }`,
 			`http.Error(w, "` + tryAgain + `", http.StatusServiceUnavailable) return }`,
 			`http.Error(w, "This result belongs to somebody else", http.StatusForbidden) return }`,
 			`json.NewEncoder(w).Encode(map[string]any{`,
 		},
 		"echo": {
 			`return c.JSON(http.StatusUnauthorized, map[string]string{"error": "Sign in first"}) }`,
+			`return c.JSON(http.StatusBadRequest, map[string]string{"error": "Missing token"}) }`,
 			`return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "` + tryAgain + `"}) }`,
 			`return c.JSON(http.StatusForbidden, map[string]string{"error": "This result belongs to somebody else"}) }`,
 			`return c.JSON(http.StatusOK, map[string]any{`,
 		},
 		"fiber": {
 			`return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Sign in first"}) }`,
+			`return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Missing token"}) }`,
 			`return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": "` + tryAgain + `"}) }`,
 			`return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "This result belongs to somebody else"}) }`,
 			`return c.JSON(fiber.Map{`,
 		},
 		"gin": {
 			`c.JSON(http.StatusUnauthorized, gin.H{"error": "Sign in first"}) return }`,
+			`c.JSON(http.StatusBadRequest, gin.H{"error": "Missing token"}) return }`,
 			`c.JSON(http.StatusServiceUnavailable, gin.H{"error": "` + tryAgain + `"}) return }`,
 			`c.JSON(http.StatusForbidden, gin.H{"error": "This result belongs to somebody else"}) return }`,
 			`c.JSON(http.StatusOK, gin.H{`,
@@ -224,7 +228,7 @@ func TestExamplesAnswerTheVisitor(t *testing.T) {
 		callback, _, _ = strings.Cut(callback, `"/webhook"`)
 		inOrder(t, "examples/"+name, callback,
 			"if !ok { "+words.signIn,
-			`if token == "" {`,
+			`if token == "" { `+words.noToken,
 			`Verification.GetResult(ctx, token) if err != nil {`,
 			`log.Printf("Could not read the Xident result: %v", err) `+words.unread,
 			"if session.ExternalUserID != userID { "+words.stranger,
@@ -360,8 +364,10 @@ func TestWebhookExamplesKnowADecision(t *testing.T) {
 	}
 	// The two texts with an if instead of a switch.
 	// The whole condition: with "||" a pass that proves no age would open the door.
+	// In the README also the line that says what "this website" means.
 	for file, condition := range map[string]string{
-		"README.md":   "\n    if result.ProvesAge(requiredMinAge) && startedFor(result.ExternalUserID) && forThisWebsite {\n        // grant access",
+		"README.md": "\n    forThisWebsite := result.WebsitePublicKey == \"\" || result.WebsitePublicKey == ourPublicKey" +
+			"\n    if result.ProvesAge(requiredMinAge) && startedFor(result.ExternalUserID) && forThisWebsite {\n        // grant access",
 		"webhooks.go": "\n//\t    if result.ProvesAge(requiredMinAge) && startedFor(result.ExternalUserID) {\n//\t        // grant access",
 	} {
 		code, err := os.ReadFile(file)
