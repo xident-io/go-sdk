@@ -2,6 +2,8 @@
 //
 // This demonstrates how to use the Xident Go SDK with the Echo web framework.
 //
+// This example needs version 3.5.0 or later of this package.
+//
 // Requirements:
 //
 //	go get github.com/labstack/echo/v4
@@ -139,23 +141,32 @@ func main() {
 			return c.JSON(http.StatusUnauthorized, map[string]string{"error": "Sign in first"})
 		}
 		token := c.QueryParam("token") // the RESULT token (xtk_...)
+		if token == "" {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "Missing token"})
+		}
 
 		ctx, cancel := context.WithTimeout(c.Request().Context(), 10*time.Second)
 		defer cancel()
 
 		session, _, err := client.Verification.GetResult(ctx, token)
 		if err != nil {
-			return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			// Nobody knows yet how it ended, so say neither "failed" nor "under review".
+			log.Printf("Could not read the Xident result: %v", err)
+			return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "We cannot read your result right now. Please open this page again in a few minutes."})
+		}
+
+		// Ask first whose result it is: a token copied from somebody else's callback
+		// can be a real success, or a real review, for somebody else.
+		if session.ExternalUserID != userID {
+			return c.JSON(http.StatusForbidden, map[string]string{"error": "This result belongs to somebody else"})
 		}
 
 		// Grant access only when the result proves the age THIS site needs
-		// (an ID verification has no age gate and proves no age) AND belongs
-		// to THIS signed-in user.
-		provesAge := session.ProvesAge(requiredMinAge) // refuses a test-key result
+		// (an ID verification has no age gate and proves no age).
+		verified := session.ProvesAge(requiredMinAge) // refuses a test-key result
 		if allowTestResults {
-			provesAge = session.ProvesAgeAllowingTest(requiredMinAge)
+			verified = session.ProvesAgeAllowingTest(requiredMinAge)
 		}
-		verified := provesAge && session.ExternalUserID == userID
 
 		// A person still checks the document. Do not start a new verification: the
 		// decision comes as the webhook review.approved or review.rejected.

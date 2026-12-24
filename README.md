@@ -52,6 +52,9 @@ never again be renamed or removed underneath you.
 go get github.com/xident-io/go-sdk/v3
 ```
 
+This README needs version 3.5.0 or later of this package: the constants
+`SessionStatusPendingTenantReview` and `SessionStatusAwaitingRetake` are new there.
+
 ## Quick Start
 
 Verification is a two-step, two-request flow. **Step 1** (`Init`) runs on the
@@ -64,7 +67,6 @@ the widget redirects the browser back to with a `token` query param — the
 package main
 
 import (
-    "context"
     "fmt"
     "log"
     "net/http"
@@ -103,19 +105,34 @@ func main() {
     // and xident_review=pending when the visitor left during a review.
     // Decide server-side from the result (NEVER from the URL params).
     http.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
+        userID := signedInUserID(r)
+        if userID == "" {
+            http.Error(w, "Sign in first", http.StatusUnauthorized)
+            return
+        }
         token := r.URL.Query().Get("token") // the RESULT token (xtk_...)
+        if token == "" {
+            http.Error(w, "Missing token", 400)
+            return
+        }
 
         session, _, err := client.Verification.GetResult(r.Context(), token)
         if err != nil {
-            http.Error(w, err.Error(), http.StatusInternalServerError)
+            // Nobody knows yet how it ended, so say neither "failed" nor "under review".
+            log.Printf("Could not read the Xident result: %v", err)
+            http.Error(w, "We cannot read your result right now. Please open this page again in a few minutes.", http.StatusServiceUnavailable)
             return
         }
-        // Grant access only when the result proves the age THIS site needs
-        // AND belongs to THIS signed-in user (not to whoever earned the token)
-        // AND, when it names a website, names yours. Empty is an old webhook
-        // delivery, never another website.
+        // Ask first whose result it is: a review is not for a stranger either.
+        if session.ExternalUserID != userID {
+            http.Error(w, "This result belongs to somebody else", http.StatusForbidden)
+            return
+        }
+        // Grant access only when the result proves the age THIS site needs AND,
+        // when it names a website, names yours. Empty is an old webhook delivery,
+        // never another website.
         forThisWebsite := session.WebsitePublicKey == "" || session.WebsitePublicKey == ourPublicKey
-        if session.ProvesAge(requiredMinAge) && session.ExternalUserID == signedInUserID(r) && forThisWebsite {
+        if session.ProvesAge(requiredMinAge) && forThisWebsite {
             fmt.Fprintln(w, "Verified!")
             return
         }
@@ -274,7 +291,8 @@ Helpers: `IsVerified()`, `IsFailed()`, `IsPending()`, `IsTerminal()`, `ProvesAge
 Verify HMAC-SHA256 webhook signature and parse event. Default tolerance is 5 minutes.
 
 ```go
-event, err := client.Webhooks.ConstructEvent(body, sig, "whsec_xxx")
+// Without the secret every webhook gets a 400.
+event, err := client.Webhooks.ConstructEvent(body, sig, os.Getenv("XIDENT_WEBHOOK_SECRET"))
 if err != nil {
     http.Error(w, "Invalid signature", 400)
     return
@@ -555,6 +573,11 @@ func main() {
     //   ?status=success|failed|canceled&token=xtk_...&user_id=...
     // and xident_review=pending when the visitor left during a review.
     mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
+        userID := signedInUserID(r)
+        if userID == "" {
+            http.Error(w, "Sign in first", http.StatusUnauthorized)
+            return
+        }
         token := r.URL.Query().Get("token") // the xtk_ result token
         if token == "" {
             http.Error(w, "Missing token", 400)
@@ -564,13 +587,20 @@ func main() {
         // Decide server-side; status and user_id in the URL are only hints.
         session, _, err := client.Verification.GetResult(r.Context(), token)
         if err != nil {
-            http.Error(w, fmt.Sprintf("Failed: %v", err), 500)
+            // Nobody knows yet how it ended, so say neither "failed" nor "under review".
+            log.Printf("Could not read the Xident result: %v", err)
+            http.Error(w, "We cannot read your result right now. Please open this page again in a few minutes.", http.StatusServiceUnavailable)
+            return
+        }
+        // Ask first whose result it is: a review is not for a stranger either.
+        if session.ExternalUserID != userID {
+            http.Error(w, "This result belongs to somebody else", http.StatusForbidden)
             return
         }
         // ourPublicKey is your own constant too: empty is an old webhook
         // delivery, never another website.
         forThisWebsite := session.WebsitePublicKey == "" || session.WebsitePublicKey == ourPublicKey
-        if session.ProvesAge(requiredMinAge) && session.ExternalUserID == signedInUserID(r) && forThisWebsite {
+        if session.ProvesAge(requiredMinAge) && forThisWebsite {
             fmt.Fprintln(w, "Age verified!")
             return
         }

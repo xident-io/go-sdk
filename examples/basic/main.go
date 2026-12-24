@@ -1,5 +1,7 @@
 // Example: Pure Go HTTP server with Xident verification.
 //
+// This example needs version 3.5.0 or later of this package.
+//
 // This demonstrates the complete integration flow:
 //  1. POST /verify        - create a verification session for the signed-in
 //     user and redirect the browser to the widget
@@ -156,21 +158,26 @@ func main() {
 
 		session, _, err := client.Verification.GetResult(ctx, token)
 		if err != nil {
-			http.Error(w, fmt.Sprintf("Failed to get result: %v", err), 500)
+			// Nobody knows yet how it ended, so say neither "failed" nor "under review".
+			log.Printf("Could not read the Xident result: %v", err)
+			http.Error(w, "We cannot read your result right now. Please open this page again in a few minutes.", http.StatusServiceUnavailable)
 			return
 		}
 
-		// Grant access only when both hold:
-		//   - the session passed and proves the age THIS site needs
-		//     (ProvesAge: success, and checks.age.gate >= requiredMinAge;
-		//     an ID verification has no gate and proves no age);
-		//   - the result belongs to THIS signed-in user, not to whoever
-		//     earned the token someone pasted into the URL.
-		provesAge := session.ProvesAge(requiredMinAge) // refuses a test-key result
-		if allowTestResults {
-			provesAge = session.ProvesAgeAllowingTest(requiredMinAge)
+		// Ask first whose result it is: a token copied from somebody else's callback
+		// can be a real success, or a real review, for somebody else.
+		if session.ExternalUserID != userID {
+			http.Error(w, "This result belongs to somebody else", http.StatusForbidden)
+			return
 		}
-		verified := provesAge && session.ExternalUserID == userID
+
+		// Grant access only when the session passed and proves the age THIS site
+		// needs (ProvesAge: success, and checks.age.gate >= requiredMinAge; an ID
+		// verification has no gate and proves no age).
+		verified := session.ProvesAge(requiredMinAge) // refuses a test-key result
+		if allowTestResults {
+			verified = session.ProvesAgeAllowingTest(requiredMinAge)
+		}
 
 		// A person still checks the document. Do not start a new verification: the
 		// decision comes as the webhook review.approved or review.rejected.

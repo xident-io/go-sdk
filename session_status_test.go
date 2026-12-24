@@ -2,6 +2,7 @@ package xident
 
 import (
 	"encoding/json"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -162,63 +163,176 @@ func TestAnUnknownWordIsPassedOnAndBothHelpersAreFalse(t *testing.T) {
 	}
 }
 
-// The result says that a review is open, or that the reviewer wants new photos,
-// not the address: anyone can edit an address. So the examples ask the result,
-// after they read it. Each value is set once and reaches the answer as it is: a
-// review is no pass, and new photos are no refusal.
-func TestExamplesAnswerAReviewAndNewPhotos(t *testing.T) {
-	answer := regexp.MustCompile(`"verified":\s+verified,\s+"under_review":\s+underReview,\s+"verify_again":\s+verifyAgain[,}]`)
-	for _, name := range []string{"basic", "echo", "fiber", "gin"} {
+// inOrder fails unless the text holds every piece once, one after the other. The
+// examples are modules of their own, so nothing here can run them.
+func inOrder(t *testing.T, name, text string, pieces ...string) {
+	t.Helper()
+	text = strings.Join(strings.Fields(text), " ")
+	from := 0
+	for _, piece := range pieces {
+		piece = strings.Join(strings.Fields(piece), " ")
+		at := strings.Index(text[from:], piece)
+		if n := strings.Count(text, piece); n != 1 || at < 0 {
+			t.Errorf("%s: %q stands there %d times or in the wrong place, want once after the piece before it", name, piece, n)
+			continue
+		}
+		from += at + len(piece)
+	}
+}
+
+const tryAgain = "We cannot read your result right now. Please open this page again in a few minutes."
+
+// The visitor comes back with a token in the address. Four questions, in this
+// order: is anybody signed in, can the result be read, whose is it, and what does
+// it say. The address itself answers nothing: anyone can edit one. A review is no
+// pass, new photos are no refusal, and an unread result is neither.
+func TestExamplesAnswerTheVisitor(t *testing.T) {
+	for name, words := range map[string]struct{ signIn, unread, stranger, answer string }{
+		"basic": {
+			`http.Error(w, "Sign in first", http.StatusUnauthorized) return }`,
+			`http.Error(w, "` + tryAgain + `", http.StatusServiceUnavailable) return }`,
+			`http.Error(w, "This result belongs to somebody else", http.StatusForbidden) return }`,
+			`json.NewEncoder(w).Encode(map[string]any{`,
+		},
+		"echo": {
+			`return c.JSON(http.StatusUnauthorized, map[string]string{"error": "Sign in first"}) }`,
+			`return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "` + tryAgain + `"}) }`,
+			`return c.JSON(http.StatusForbidden, map[string]string{"error": "This result belongs to somebody else"}) }`,
+			`return c.JSON(http.StatusOK, map[string]any{`,
+		},
+		"fiber": {
+			`return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Sign in first"}) }`,
+			`return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": "` + tryAgain + `"}) }`,
+			`return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "This result belongs to somebody else"}) }`,
+			`return c.JSON(fiber.Map{`,
+		},
+		"gin": {
+			`c.JSON(http.StatusUnauthorized, gin.H{"error": "Sign in first"}) return }`,
+			`c.JSON(http.StatusServiceUnavailable, gin.H{"error": "` + tryAgain + `"}) return }`,
+			`c.JSON(http.StatusForbidden, gin.H{"error": "This result belongs to somebody else"}) return }`,
+			`c.JSON(http.StatusOK, gin.H{`,
+		},
+	} {
 		code, err := os.ReadFile(filepath.Join("examples", name, "main.go"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, callback, found := strings.Cut(string(code), ".GetResult(")
+		_, callback, found := strings.Cut(string(code), `"/callback", func(`)
 		if !found {
-			t.Fatalf("examples/%s does not read the result", name)
+			t.Fatalf("examples/%s has no callback", name)
 		}
-		for variable, line := range map[string]string{
-			"verified":    "verified := provesAge && session.ExternalUserID == userID\n",
-			"underReview": "underReview := session.Status == xident.SessionStatusPendingTenantReview\n",
-			"verifyAgain": "verifyAgain := session.Status == xident.SessionStatusAwaitingRetake\n",
-		} {
-			if !strings.Contains(callback, line) {
-				t.Errorf("examples/%s has no line %q", name, line)
-			}
+		callback, _, _ = strings.Cut(callback, `"/webhook"`)
+		inOrder(t, "examples/"+name, callback,
+			"if !ok { "+words.signIn,
+			`if token == "" {`,
+			`Verification.GetResult(ctx, token) if err != nil {`,
+			`log.Printf("Could not read the Xident result: %v", err) `+words.unread,
+			"if session.ExternalUserID != userID { "+words.stranger,
+			"verified := session.ProvesAge(requiredMinAge)",
+			"if allowTestResults { verified = session.ProvesAgeAllowingTest(requiredMinAge) }",
+			"underReview := session.Status == xident.SessionStatusPendingTenantReview",
+			"verifyAgain := session.Status == xident.SessionStatusAwaitingRetake",
+			words.answer,
+			`"verified": verified, "under_review": underReview, "verify_again": verifyAgain`,
+		)
+		for _, variable := range []string{"underReview", "verifyAgain"} {
 			if n := len(regexp.MustCompile(`\b`+variable+`\s*:?=[^=]`).FindAllString(callback, -1)); n != 1 {
 				t.Errorf("examples/%s sets %s %d times, want once", name, variable, n)
 			}
 		}
-		if !answer.MatchString(callback) {
-			t.Errorf("examples/%s does not send the three values as they are", name)
+		if n := len(regexp.MustCompile(`\bverified\s*:?=[^=]`).FindAllString(callback, -1)); n != 2 {
+			t.Errorf("examples/%s sets verified %d times, want twice", name, n)
 		}
 	}
 }
 
-func TestReadmeAnswersAReviewAndNewPhotos(t *testing.T) {
+func TestReadmeAnswersTheVisitor(t *testing.T) {
 	readme, err := os.ReadFile("README.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	callbacks := strings.Split(string(readme), `http.Error(w, "Not verified", http.StatusForbidden)`)
+	callbacks := strings.Split(string(readme), `HandleFunc("/callback", func(`)
 	if len(callbacks) != 3 {
 		t.Fatalf("found %d callbacks in the README, want 2", len(callbacks)-1)
 	}
-	for i, callback := range callbacks[:2] {
-		// The token can belong to somebody else, and a pass can be one at a lower age.
-		condition := `if session.ProvesAge(requiredMinAge) && session.ExternalUserID == signedInUserID(r) && forThisWebsite {`
-		if n := strings.Count(callback, condition); n != 1 {
-			t.Errorf("callback %d of the README asks for the person, the age and the website %d times, want once", i+1, n)
+	for i, callback := range callbacks[1:] {
+		callback, _, _ = strings.Cut(callback, "log.Fatal(http.ListenAndServe(")
+		inOrder(t, fmt.Sprintf("callback %d of the README", i+1), callback,
+			`userID := signedInUserID(r) if userID == "" { http.Error(w, "Sign in first", http.StatusUnauthorized) return }`,
+			`if token == "" { http.Error(w, "Missing token", 400) return }`,
+			`Verification.GetResult(r.Context(), token) if err != nil {`,
+			`log.Printf("Could not read the Xident result: %v", err) http.Error(w, "`+tryAgain+`", http.StatusServiceUnavailable) return }`,
+			`if session.ExternalUserID != userID { http.Error(w, "This result belongs to somebody else", http.StatusForbidden) return }`,
+			`forThisWebsite := session.WebsitePublicKey == "" || session.WebsitePublicKey == ourPublicKey if session.ProvesAge(requiredMinAge) && forThisWebsite {`,
+			`if session.Status == xident.SessionStatusPendingTenantReview { fmt.Fprintln(w, "A person still checks your document") return }`,
+			`if session.Status == xident.SessionStatusAwaitingRetake { fmt.Fprintln(w, "New photos are needed, please start again") return }`,
+			`http.Error(w, "Not verified", http.StatusForbidden)`,
+		)
+	}
+}
+
+// Up to 3.4.0 the two constants do not exist, so a copied file does not compile.
+func TestExamplesSayWhichVersionTheyNeed(t *testing.T) {
+	for file, want := range map[string]string{
+		"README.md":              "This README needs version 3.5.0 or later of this package",
+		"examples/basic/main.go": "This example needs version 3.5.0 or later of this package.",
+		"examples/echo/main.go":  "This example needs version 3.5.0 or later of this package.",
+		"examples/fiber/main.go": "This example needs version 3.5.0 or later of this package.",
+		"examples/gin/main.go":   "This example needs version 3.5.0 or later of this package.",
+	} {
+		text, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
 		}
-		for status, text := range map[string]string{
-			"PendingTenantReview": "A person still checks your document",
-			"AwaitingRetake":      "New photos are needed, please start again",
-		} {
-			want := regexp.MustCompile(`if session\.Status == xident\.SessionStatus` + status + ` \{\s+fmt\.Fprintln\(w, "` + text + `"\)\s+return\s+\}`)
-			if !want.MatchString(callback) {
-				t.Errorf("callback %d of the README does not answer %s with %q", i+1, status, text)
-			}
+		if n := strings.Count(string(text), want); n != 1 {
+			t.Errorf("%s says %q %d times, want once", file, want, n)
 		}
+	}
+}
+
+// Xident counts every 2xx as delivered, so a wrong signature needs a 400. The
+// secret comes from the environment, and nothing stands in for a missing one.
+func TestExamplesRefuseAnUnsignedWebhook(t *testing.T) {
+	fromEnvironment := `webhookSecret := os.Getenv("XIDENT_WEBHOOK_SECRET")`
+	for name, refusal := range map[string]string{
+		"basic": `http.Error(w, "Invalid signature", 400) return }`,
+		"echo":  `return c.JSON(http.StatusBadRequest, map[string]string{"error": "Invalid signature"}) }`,
+		"fiber": `return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{ "error": "Invalid signature", }) }`,
+		"gin":   `c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid signature"}) return }`,
+	} {
+		code, err := os.ReadFile(filepath.Join("examples", name, "main.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		inOrder(t, "examples/"+name, string(code),
+			fromEnvironment,
+			`Webhooks.ConstructEvent(body, signature, webhookSecret) if err != nil {`,
+			refusal,
+		)
+	}
+	readme, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inOrder(t, "README.md", string(readme),
+		`ConstructEvent(body, sig, os.Getenv("XIDENT_WEBHOOK_SECRET"))`,
+		`if err != nil { http.Error(w, "Invalid signature", 400) return }`,
+	)
+}
+
+// A program that somebody built here is no example.
+func TestNoBuiltProgramsAmongTheExamples(t *testing.T) {
+	err := filepath.WalkDir("examples", func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if ext := filepath.Ext(path); ext != ".go" && ext != ".mod" && ext != ".sum" {
+			t.Errorf("%s is not a source file", path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
