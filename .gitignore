@@ -1,0 +1,5 @@
+# What `go build` leaves in the folder of an example
+/examples/basic/basic
+/examples/echo/echo
+/examples/fiber/fiber
+/examples/gin/gin
