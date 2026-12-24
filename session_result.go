@@ -291,9 +291,9 @@ func (s *SessionResult) IsPending() bool {
 	}
 }
 
-// IsTerminal returns true if the session has reached a final state where
-// no further changes are possible (success, failed, canceled, claimed, expired
-// or retaken).
+// IsTerminal returns true when the session has ended (success, failed,
+// canceled, claimed, expired or retaken). A failed one can still change, for
+// example to retaken when the person tries again on the page.
 func (s *SessionResult) IsTerminal() bool {
 	return s.Status.IsTerminal()
 }

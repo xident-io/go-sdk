@@ -40,13 +40,15 @@ type InitParams struct {
 	// The redirect is a plain browser GET with these query parameters
 	// appended:
 	//
-	//   - status:  "success", "failed", or "canceled" -- the same three words
-	//              the result endpoint uses. "success" means the user PASSED;
-	//              a session that ran to the end but missed the age threshold
-	//              arrives as "failed".
+	//   - status:  "success", "failed", or "canceled". "success" means the
+	//              user PASSED; a session that ran to the end but missed the
+	//              age threshold arrives as "failed". The result endpoint has
+	//              more words: see SessionStatus.
 	//   - token:   the RESULT token (xtk_ prefixed). Pass this token, NOT the
 	//              init token, to GetResult to fetch the outcome.
 	//   - user_id: the UserID you passed to Init, echoed back.
+	//   - xident_review: "pending", only when the visitor left while a person
+	//              still checks the document (then status is "canceled").
 	//
 	// This is a browser redirect, not a signed webhook -- never trust these
 	// query params on their own. Always re-verify server-side with GetResult.

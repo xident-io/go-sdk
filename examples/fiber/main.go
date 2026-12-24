@@ -162,11 +162,15 @@ func main() {
 		}
 		verified := provesAge && session.ExternalUserID == userID
 
-		// A person still checks the document. Do not start a new check: the
-		// decision comes to this same token, and as a webhook.
+		// A person still checks the document. Do not start a new verification: the
+		// decision comes as the webhook review.approved or review.rejected.
 		underReview := session.Status == xident.SessionStatusPendingTenantReview
 
-		return c.JSON(fiber.Map{"verified": verified, "under_review": underReview})
+		// The reviewer asked for new photos. That is not a refusal: let the person
+		// start a new verification.
+		verifyAgain := session.Status == xident.SessionStatusAwaitingRetake
+
+		return c.JSON(fiber.Map{"verified": verified, "under_review": underReview, "verify_again": verifyAgain})
 	})
 
 	// Webhook handler. OPTIONAL, separate feature -- not part of the core
@@ -189,10 +193,19 @@ func main() {
 		switch event.Type {
 		// "session.completed" is the pre-July-2026 name; an endpoint
 		// registered before then still receives it.
-		case "session.success", "session.completed":
+		// A reviewer's decision sends only review.approved or review.rejected,
+		// never also session.success or session.failed.
+		case "session.success", "session.completed", "review.approved":
 			log.Printf("Verification completed: %v", event.Data)
 		case "session.failed":
 			log.Printf("Verification failed: %v", event.Data)
+		case "review.rejected":
+			if event.Data["status"] == "awaiting_retake" {
+				// Not a refusal: let the person start a new verification.
+				log.Printf("New photos needed: %v", event.Data["external_user_id"])
+			} else {
+				log.Printf("Refused by a reviewer: %v", event.Data["external_user_id"])
+			}
 		}
 
 		return c.SendStatus(fiber.StatusOK)

@@ -545,8 +545,8 @@ func ExampleWebhookService_ConstructEvent() {
 	const requiredMinAge = 18
 	startedFor := map[string]bool{"usr_1042": true}
 
-	// Two session.success webhooks, in the shape the API sends: data is the
-	// tenant result, with the user in external_user_id and nested checks.
+	// Webhooks in the shape the API sends: data is the tenant result, with the
+	// user in external_user_id and nested checks.
 	payloads := [][]byte{
 		[]byte(`{"id":"evt_5512","type":"session.success","api_version":"2026-08-13","created":1785751350,
 			"data":{"token":"xtk_7c31","status":"success","verified":true,"verification_type":"full",
@@ -565,6 +565,24 @@ func ExampleWebhookService_ConstructEvent() {
 					"document":{"performed":true,"passed":true,"document_type":"passport","country":"DE"},
 					"face_match":{"performed":true,"passed":true}},
 				"created_at":"2026-08-03T10:01:00Z"}}`),
+		// A reviewer passed the document. No session.success follows.
+		[]byte(`{"id":"evt_5514","type":"review.approved","api_version":"2026-08-13","created":1785751370,
+			"data":{"token":"xtk_7c33","status":"success","verified":true,"reason":"tenant_approved_review",
+				"verification_type":"full","external_user_id":"usr_1042",
+				"checks":{"liveness":{"performed":true,"passed":true},
+					"age":{"performed":true,"passed":true,"gate":18},
+					"document":{"performed":true,"passed":true,"document_type":"passport","country":"DE"},
+					"face_match":{"performed":true,"passed":true}},
+				"created_at":"2026-08-03T10:02:00Z"}}`),
+		// The reviewer asked for new photos. That is not a refusal.
+		[]byte(`{"id":"evt_5515","type":"review.rejected","api_version":"2026-08-13","created":1785751380,
+			"data":{"token":"xtk_7c34","status":"awaiting_retake","verified":false,"verification_type":"full",
+				"external_user_id":"usr_1042",
+				"checks":{"liveness":{"performed":true,"passed":true},
+					"age":{"performed":false,"passed":false,"gate":18},
+					"document":{"performed":true,"passed":false},
+					"face_match":{"performed":false,"passed":false}},
+				"created_at":"2026-08-03T10:03:00Z"}}`),
 	}
 
 	client := xident.NewClient("sk_test_example")
@@ -588,9 +606,10 @@ func ExampleWebhookService_ConstructEvent() {
 		}
 
 		switch event.Type {
-		case "session.success", "session.completed":
+		case "session.success", "session.completed", "review.approved":
 			// "session.completed" is the pre-July-2026 name for the same
 			// event. Endpoints registered before the rename still receive it.
+			// "review.approved" is a reviewer's pass: no session.success follows.
 			result, err := event.SessionResult()
 			if err != nil {
 				fmt.Println("unreadable result:", err)
@@ -605,6 +624,13 @@ func ExampleWebhookService_ConstructEvent() {
 			}
 		case "session.failed":
 			fmt.Println(event.ID, "deny access")
+		case "review.rejected":
+			if event.Data["status"] == "awaiting_retake" {
+				// Not a refusal: let the person start a new verification.
+				fmt.Println(event.ID, "new photos needed for", event.Data["external_user_id"])
+			} else {
+				fmt.Println(event.ID, "refused by a reviewer:", event.Data["external_user_id"])
+			}
 		default:
 			fmt.Println("ignoring event type", event.Type)
 		}
@@ -613,6 +639,8 @@ func ExampleWebhookService_ConstructEvent() {
 	// Output:
 	// evt_5512 grant access to usr_1042
 	// evt_5513 no age proven for usr_1042
+	// evt_5514 grant access to usr_1042
+	// evt_5515 new photos needed for usr_1042
 }
 
 // ExampleWebhookService_VerifySignature checks a signature without parsing

@@ -4,11 +4,10 @@ import "encoding/json"
 
 // SessionStatus represents the lifecycle state of a verification session.
 //
-// The API uses ONE vocabulary for the outcome across every surface -- the
-// result endpoint, the webhook payload and the browser callback's ?status=
-// query param all use these same words. There is no spelling difference
-// between surfaces; earlier versions of this SDK documented one, and that is
-// no longer true.
+// The result endpoint and the webhooks use these words. The ?status= of the
+// browser callback has only three of them: "success", "failed" and "canceled".
+// It can say "canceled" while the result says "pending_tenant_review": the
+// visitor left while a person still checks the document.
 type SessionStatus string
 
 const (
@@ -50,27 +49,30 @@ const (
 	// or the system before completion.
 	SessionStatusCanceled SessionStatus = "canceled"
 
-	// SessionStatusClaimed means the verification result has been retrieved
-	// by the consumer and the token is spent.
+	// SessionStatusClaimed is a word that the API never sends: it reports such
+	// a session as SessionStatusSuccess. It stays here so that older code still
+	// compiles.
 	SessionStatusClaimed SessionStatus = "claimed"
 
-	// SessionStatusExpired means the session ran out of time before it
-	// finished. Terminal.
+	// SessionStatusExpired means that the time ran out: the visitor did not
+	// finish, or nobody decided the review. Terminal.
 	SessionStatusExpired SessionStatus = "expired"
 
 	// SessionStatusPendingTenantReview means a document waits for a person's
-	// review. Not terminal: the decision turns it into SessionStatusSuccess or
-	// SessionStatusFailed, or into SessionStatusAwaitingRetake. Show the
-	// visitor "under review", and do not start a new session.
+	// review. Not terminal. Show the visitor "under review", and do not start
+	// a new verification: the decision comes as the webhook "review.approved"
+	// or "review.rejected".
 	SessionStatusPendingTenantReview SessionStatus = "pending_tenant_review"
 
-	// SessionStatusAwaitingRetake means the reviewer asked the person to try
-	// again. Not terminal: a new session (the retake) is created, and this one
-	// becomes SessionStatusRetaken.
+	// SessionStatusAwaitingRetake means the reviewer asked for new photos. Not
+	// terminal, and not a refusal. Xident starts nothing by itself: a person
+	// who still has the page open can take the photos there. If the person has
+	// left the page, start a new verification.
 	SessionStatusAwaitingRetake SessionStatus = "awaiting_retake"
 
-	// SessionStatusRetaken means a retake replaced this session. Terminal:
-	// read the result of the new session instead.
+	// SessionStatusRetaken means the person tried again on the page, and a new
+	// session replaced this one. Terminal, and not a refusal. The new token
+	// comes with the next callback or webhook: match it by the external user id.
 	SessionStatusRetaken SessionStatus = "retaken"
 )
 
@@ -107,8 +109,8 @@ func (s *SessionStatus) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// IsTerminal returns true if the session has reached a final state where
-// no further changes are possible.
+// IsTerminal returns true when the session has ended. A failed one can still
+// change, for example to retaken when the person tries again on the page.
 func (s SessionStatus) IsTerminal() bool {
 	switch s {
 	case SessionStatusSuccess, SessionStatusFailed, SessionStatusCanceled, SessionStatusClaimed,

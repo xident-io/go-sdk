@@ -119,10 +119,16 @@ func main() {
             fmt.Fprintln(w, "Verified!")
             return
         }
-        // A person still checks the document. Do not start a new check: the
-        // decision comes to this same token, and as a webhook.
+        // A person still checks the document. Do not start a new verification: the
+        // decision comes as the webhook review.approved or review.rejected.
         if session.Status == xident.SessionStatusPendingTenantReview {
             fmt.Fprintln(w, "A person still checks your document")
+            return
+        }
+        // The reviewer asked for new photos. That is not a refusal: let the person
+        // start a new verification.
+        if session.Status == xident.SessionStatusAwaitingRetake {
+            fmt.Fprintln(w, "New photos are needed, please start again")
             return
         }
         http.Error(w, "Not verified", http.StatusForbidden)
@@ -273,7 +279,8 @@ if err != nil {
     http.Error(w, "Invalid signature", 400)
     return
 }
-if event.Type == "session.success" {
+// "review.approved" is a reviewer's pass: no session.success follows.
+if event.Type == "session.success" || event.Type == "review.approved" {
     result, err := event.SessionResult() // data is the same result GetResult returns
     if err != nil {
         http.Error(w, "Invalid payload", 400)
@@ -289,6 +296,18 @@ if event.Type == "session.success" {
     }
 }
 ```
+
+**A reviewer's decision sends `review.approved` or `review.rejected`, and never
+also `session.success` or `session.failed`.** Subscribe to both, or a person
+whom a reviewer passed never gets in.
+
+- `review.approved`: the data is the same result as for `session.success`. Do
+  the same checks on it.
+- `review.rejected` comes for a refusal and for new photos. Read
+  `event.Data["status"]`: `failed` is a refusal, `awaiting_retake` is not. If the
+  person has left the page, start a new verification.
+- Find the person with `external_user_id`, or the session with `token`.
+- When nobody decides in time, `session.expired` comes instead.
 
 ### Face 2FA
 
@@ -418,7 +437,7 @@ session, _, _ := client.Verification.GetResult(ctx, token)
 session.IsVerified()  // true if status == "success" (the user PASSED)
 session.IsFailed()    // true if status == "failed"
 session.IsPending()   // true while there is no outcome yet (see the table of statuses)
-session.IsTerminal()  // true if no more changes are possible
+session.IsTerminal()  // true when the session has ended (see the table of statuses)
 
 session.ProvesAge(18) // true only if the session passed AND Checks.Age.Gate >= 18
                        // (false for an id_verification: it has no gate; true for
@@ -478,16 +497,27 @@ no document read). Gate on `dm != nil && dm.Passed`; that fails closed.
 |----------|-------|---------------|----------------|
 | `SessionStatusPending`, `SessionStatusInProgress` | `pending`, `in_progress` | true | false |
 | `SessionStatusPendingTenantReview` | `pending_tenant_review`: a person checks the document | true | false |
-| `SessionStatusAwaitingRetake` | `awaiting_retake`: the reviewer asked the visitor to try again | true | false |
-| `SessionStatusSuccess`, `SessionStatusFailed`, `SessionStatusCanceled`, `SessionStatusClaimed` | `success`, `failed`, `canceled`, `claimed` | false | true |
-| `SessionStatusExpired` | `expired`: the session ran out of time | false | true |
-| `SessionStatusRetaken` | `retaken`: a retake replaced this session, read the new one | false | true |
+| `SessionStatusAwaitingRetake` | `awaiting_retake`: the reviewer asked for new photos. Not a refusal: if the person has left the page, start a new verification | true | false |
+| `SessionStatusSuccess`, `SessionStatusFailed`, `SessionStatusCanceled` | `success`, `failed`, `canceled` | false | true |
+| `SessionStatusClaimed` | `claimed`: the API never sends it, it reports `success` | false | true |
+| `SessionStatusExpired` | `expired`: the time ran out | false | true |
+| `SessionStatusRetaken` | `retaken`: the person tried again, and a new session replaced this one. Not a refusal: the new token comes with the next callback or webhook, matched by `external_user_id` | false | true |
 
 The constants for `pending_tenant_review`, `awaiting_retake`, `expired` and
-`retaken` are new. The SDK always passed these four words on, but `IsPending()`
-and `IsTerminal()` were both false for them. A value that this SDK does not know
-is passed on as it is, and both are false for it: so give a `switch` on
-`session.Status` a `default`.
+`retaken` are new in 3.5.0. Up to 3.4.0 the SDK passed these four words on too,
+but `IsPending()` and `IsTerminal()` were both false for them.
+
+**A loop on `session.IsPending()` now runs through a whole review, and that can
+take up to about a day.** Up to 3.4.0 such a loop stopped when the review began.
+Stop on `SessionStatusPendingTenantReview` yourself, show "under review", and let
+the webhook bring the decision.
+
+`IsTerminal()` says that this session has ended. A `failed` one can still change,
+for example to `retaken` when the person tries again on the page.
+
+A value that this SDK does not know is passed on as it is, and both helpers are
+false for it: so give a `switch` on `session.Status` a `default`. (The Node.js,
+PHP and Python packages differ: they read such a value as `pending`.)
 
 ## Retry Behavior
 
@@ -539,10 +569,16 @@ func main() {
             fmt.Fprintln(w, "Age verified!")
             return
         }
-        // A person still checks the document. Do not start a new check: the
-        // decision comes to this same token, and as a webhook.
+        // A person still checks the document. Do not start a new verification: the
+        // decision comes as the webhook review.approved or review.rejected.
         if session.Status == xident.SessionStatusPendingTenantReview {
             fmt.Fprintln(w, "A person still checks your document")
+            return
+        }
+        // The reviewer asked for new photos. That is not a refusal: let the person
+        // start a new verification.
+        if session.Status == xident.SessionStatusAwaitingRetake {
+            fmt.Fprintln(w, "New photos are needed, please start again")
             return
         }
         http.Error(w, "Not verified", http.StatusForbidden)

@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -96,8 +97,9 @@ func TestSessionStatusUnmarshalNormalisesLegacyValue(t *testing.T) {
 	}
 }
 
-// Every word that the API can send, and what the two helpers say to it. The four
-// words of a review had no constant, and IsPending and IsTerminal were both false
+// Every word that this package knows, and what the two helpers say to it. The API
+// sends all of them but "claimed", which it reports as "success". The four words
+// of a review had no constant, and IsPending and IsTerminal were both false
 // for them: a site that waited for one of the two waited for ever, also on a
 // session that was over.
 func TestEveryWordOfTheAPIIsPendingOrTerminal(t *testing.T) {
@@ -142,17 +144,109 @@ func TestEveryWordOfTheAPIIsPendingOrTerminal(t *testing.T) {
 	}
 }
 
-// The result says that a review is open, not the address: anyone can edit an
-// address. So the examples ask the result, after they read it.
-func TestExamplesShowAReview(t *testing.T) {
+// The README promises it: a word of a later API is passed on as it is, and it is
+// neither pending nor over. A guess in one direction would let a site wait for
+// ever, a guess in the other would end a check that still runs.
+func TestAnUnknownWordIsPassedOnAndBothHelpersAreFalse(t *testing.T) {
+	const word = "a_word_of_next_year"
+	var r SessionResult
+	if err := json.Unmarshal([]byte(`{"token":"xtk_a","status":"`+word+`"}`), &r); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if r.Status != word {
+		t.Errorf("Status = %q, want %q", r.Status, word)
+	}
+	if r.IsPending() || r.IsTerminal() || r.IsVerified() || r.IsFailed() {
+		t.Errorf("IsPending %v, IsTerminal %v, IsVerified %v, IsFailed %v: want all false",
+			r.IsPending(), r.IsTerminal(), r.IsVerified(), r.IsFailed())
+	}
+}
+
+// The result says that a review is open, or that the reviewer wants new photos,
+// not the address: anyone can edit an address. So the examples ask the result,
+// after they read it. Each value is set once and reaches the answer as it is: a
+// review is no pass, and new photos are no refusal.
+func TestExamplesAnswerAReviewAndNewPhotos(t *testing.T) {
+	answer := regexp.MustCompile(`"verified":\s+verified,\s+"under_review":\s+underReview,\s+"verify_again":\s+verifyAgain[,}]`)
 	for _, name := range []string{"basic", "echo", "fiber", "gin"} {
 		code, err := os.ReadFile(filepath.Join("examples", name, "main.go"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, afterRead, found := strings.Cut(string(code), ".GetResult(")
-		if !found || !strings.Contains(afterRead, "session.Status == xident.SessionStatusPendingTenantReview") {
-			t.Errorf("examples/%s does not ask the result for an open review", name)
+		_, callback, found := strings.Cut(string(code), ".GetResult(")
+		if !found {
+			t.Fatalf("examples/%s does not read the result", name)
+		}
+		for variable, line := range map[string]string{
+			"verified":    "verified := provesAge && session.ExternalUserID == userID\n",
+			"underReview": "underReview := session.Status == xident.SessionStatusPendingTenantReview\n",
+			"verifyAgain": "verifyAgain := session.Status == xident.SessionStatusAwaitingRetake\n",
+		} {
+			if !strings.Contains(callback, line) {
+				t.Errorf("examples/%s has no line %q", name, line)
+			}
+			if n := len(regexp.MustCompile(`\b`+variable+`\s*:?=[^=]`).FindAllString(callback, -1)); n != 1 {
+				t.Errorf("examples/%s sets %s %d times, want once", name, variable, n)
+			}
+		}
+		if !answer.MatchString(callback) {
+			t.Errorf("examples/%s does not send the three values as they are", name)
+		}
+	}
+}
+
+func TestReadmeAnswersAReviewAndNewPhotos(t *testing.T) {
+	readme, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	callbacks := strings.Split(string(readme), `http.Error(w, "Not verified", http.StatusForbidden)`)
+	if len(callbacks) != 3 {
+		t.Fatalf("found %d callbacks in the README, want 2", len(callbacks)-1)
+	}
+	for i, callback := range callbacks[:2] {
+		for status, text := range map[string]string{
+			"PendingTenantReview": "A person still checks your document",
+			"AwaitingRetake":      "New photos are needed, please start again",
+		} {
+			want := regexp.MustCompile(`if session\.Status == xident\.SessionStatus` + status + ` \{\s+fmt\.Fprintln\(w, "` + text + `"\)\s+return\s+\}`)
+			if !want.MatchString(callback) {
+				t.Errorf("callback %d of the README does not answer %s with %q", i+1, status, text)
+			}
+		}
+	}
+}
+
+// A reviewer's decision sends review.approved or review.rejected, and never also
+// session.success. A site that knows only session.success never lets the person
+// in whom a reviewer passed.
+func TestWebhookExamplesKnowADecision(t *testing.T) {
+	pass := regexp.MustCompile(`case "session\.success", "session\.completed", "review\.approved":`)
+	refused := regexp.MustCompile(`case "review\.rejected":\s+if event\.Data\["status"\] == "awaiting_retake" \{`)
+	files := []string{"example_test.go"}
+	for _, name := range []string{"basic", "echo", "fiber", "gin"} {
+		files = append(files, filepath.Join("examples", name, "main.go"))
+	}
+	for _, file := range files {
+		code, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !pass.Match(code) {
+			t.Errorf("%s: review.approved does not share the branch of session.success", file)
+		}
+		if !refused.Match(code) {
+			t.Errorf("%s: review.rejected is missing, or its status is not read", file)
+		}
+	}
+	// The two texts with an if instead of a switch.
+	for _, file := range []string{"README.md", "webhooks.go"} {
+		code, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(code), `if event.Type == "session.success" || event.Type == "review.approved" {`) {
+			t.Errorf("%s: review.approved does not share the branch of session.success", file)
 		}
 	}
 }
