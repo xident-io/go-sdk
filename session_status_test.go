@@ -205,6 +205,11 @@ func TestReadmeAnswersAReviewAndNewPhotos(t *testing.T) {
 		t.Fatalf("found %d callbacks in the README, want 2", len(callbacks)-1)
 	}
 	for i, callback := range callbacks[:2] {
+		// The token can belong to somebody else, and a pass can be one at a lower age.
+		condition := `if session.ProvesAge(requiredMinAge) && session.ExternalUserID == signedInUserID(r) && forThisWebsite {`
+		if n := strings.Count(callback, condition); n != 1 {
+			t.Errorf("callback %d of the README asks for the person, the age and the website %d times, want once", i+1, n)
+		}
 		for status, text := range map[string]string{
 			"PendingTenantReview": "A person still checks your document",
 			"AwaitingRetake":      "New photos are needed, please start again",
@@ -222,7 +227,7 @@ func TestReadmeAnswersAReviewAndNewPhotos(t *testing.T) {
 // in whom a reviewer passed.
 func TestWebhookExamplesKnowADecision(t *testing.T) {
 	pass := regexp.MustCompile(`case "session\.success", "session\.completed", "review\.approved":`)
-	refused := regexp.MustCompile(`case "review\.rejected":\s+if event\.Data\["status"\] == "awaiting_retake" \{`)
+	refused := regexp.MustCompile(`case "review\.rejected":\s+if event\.Data\["status"\] == "awaiting_retake" \{\n(\s+//.*\n)?.*([Nn]ew photos needed).*\n\s+\} else \{\n.*([Rr]efused by a reviewer)`)
 	files := []string{"example_test.go"}
 	for _, name := range []string{"basic", "echo", "fiber", "gin"} {
 		files = append(files, filepath.Join("examples", name, "main.go"))
@@ -236,17 +241,43 @@ func TestWebhookExamplesKnowADecision(t *testing.T) {
 			t.Errorf("%s: review.approved does not share the branch of session.success", file)
 		}
 		if !refused.Match(code) {
-			t.Errorf("%s: review.rejected is missing, or its status is not read", file)
+			t.Errorf("%s: review.rejected is missing, its status is not read, or an answer stands in the wrong branch", file)
 		}
 	}
 	// The two texts with an if instead of a switch.
-	for _, file := range []string{"README.md", "webhooks.go"} {
+	// The whole condition: with "||" a pass that proves no age would open the door.
+	for file, condition := range map[string]string{
+		"README.md":   "\n    if result.ProvesAge(requiredMinAge) && startedFor(result.ExternalUserID) && forThisWebsite {\n        // grant access",
+		"webhooks.go": "\n//\t    if result.ProvesAge(requiredMinAge) && startedFor(result.ExternalUserID) {\n//\t        // grant access",
+	} {
 		code, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !strings.Contains(string(code), `if event.Type == "session.success" || event.Type == "review.approved" {`) {
 			t.Errorf("%s: review.approved does not share the branch of session.success", file)
+		}
+		if n := strings.Count(string(code), "// grant access to result.ExternalUserID"); n != 1 || !strings.Contains(string(code), condition) {
+			t.Errorf("%s: access is granted %d times, want once and only after %q", file, n, condition)
+		}
+	}
+}
+
+// The old session of a person who starts again still sends session.expired. And
+// a loop on IsPending runs through the review and the wait for new photos.
+func TestReadmeSaysHowLongAndWhichEventsToIgnore(t *testing.T) {
+	readme, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Join(strings.Fields(string(readme)), " ")
+	for _, want := range []string{
+		"- `session.expired` comes when nobody decides in time, and also when the new photos never came.",
+		"Keep the token of the newest one, and ignore events of the older ones. Otherwise a late `session.expired` of the old session can take away the access that the new one gave.",
+		"**A loop on `session.IsPending()` now runs through a whole review and the wait for new photos, and that can take up to about two days.**",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the README does not say %q", want)
 		}
 	}
 }

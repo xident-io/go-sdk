@@ -307,7 +307,11 @@ whom a reviewer passed never gets in.
   `event.Data["status"]`: `failed` is a refusal, `awaiting_retake` is not. If the
   person has left the page, start a new verification.
 - Find the person with `external_user_id`, or the session with `token`.
-- When nobody decides in time, `session.expired` comes instead.
+- `session.expired` comes when nobody decides in time, and also when the new
+  photos never came.
+- A person can have more than one session. Keep the token of the newest one, and
+  ignore events of the older ones. Otherwise a late `session.expired` of the old
+  session can take away the access that the new one gave.
 
 ### Face 2FA
 
@@ -507,8 +511,9 @@ The constants for `pending_tenant_review`, `awaiting_retake`, `expired` and
 `retaken` are new in 3.5.0. Up to 3.4.0 the SDK passed these four words on too,
 but `IsPending()` and `IsTerminal()` were both false for them.
 
-**A loop on `session.IsPending()` now runs through a whole review, and that can
-take up to about a day.** Up to 3.4.0 such a loop stopped when the review began.
+**A loop on `session.IsPending()` now runs through a whole review and the wait
+for new photos, and that can take up to about two days.** Up to 3.4.0 such a loop
+stopped when the review began.
 Stop on `SessionStatusPendingTenantReview` yourself, show "under review", and let
 the webhook bring the decision.
 
