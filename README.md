@@ -52,6 +52,9 @@ never again be renamed or removed underneath you.
 go get github.com/xident-io/go-sdk/v3
 ```
 
+This README needs version 3.5.0 or later of this package: the constants
+`SessionStatusPendingTenantReview` and `SessionStatusAwaitingRetake` are new there.
+
 ## Quick Start
 
 Verification is a two-step, two-request flow. **Step 1** (`Init`) runs on the
@@ -64,7 +67,6 @@ the widget redirects the browser back to with a `token` query param — the
 package main
 
 import (
-    "context"
     "fmt"
     "log"
     "net/http"
@@ -100,22 +102,50 @@ func main() {
 
     // Step 2: the widget redirects the browser back here with query params:
     //   ?status=success|failed|canceled&token=xtk_...&user_id=...
+    // and xident_review=pending when the visitor left during a review.
     // Decide server-side from the result (NEVER from the URL params).
     http.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
+        userID := signedInUserID(r)
+        if userID == "" {
+            http.Error(w, "Sign in first", http.StatusUnauthorized)
+            return
+        }
         token := r.URL.Query().Get("token") // the RESULT token (xtk_...)
+        if token == "" {
+            http.Error(w, "Missing token", 400)
+            return
+        }
 
         session, _, err := client.Verification.GetResult(r.Context(), token)
         if err != nil {
-            http.Error(w, err.Error(), http.StatusInternalServerError)
+            // Nobody knows yet how it ended, so say neither "failed" nor "under review".
+            log.Printf("Could not read the Xident result: %v", err)
+            http.Error(w, "We cannot read your result right now. Please open this page again in a few minutes.", http.StatusServiceUnavailable)
             return
         }
-        // Grant access only when the result proves the age THIS site needs
-        // AND belongs to THIS signed-in user (not to whoever earned the token)
-        // AND, when it names a website, names yours. Empty is an old webhook
-        // delivery, never another website.
+        // Ask first whose result it is: a review is not for a stranger either.
+        if session.ExternalUserID != userID {
+            http.Error(w, "This result belongs to somebody else", http.StatusForbidden)
+            return
+        }
+        // Grant access only when the result proves the age THIS site needs AND,
+        // when it names a website, names yours. Empty is an old webhook delivery,
+        // never another website.
         forThisWebsite := session.WebsitePublicKey == "" || session.WebsitePublicKey == ourPublicKey
-        if session.ProvesAge(requiredMinAge) && session.ExternalUserID == signedInUserID(r) && forThisWebsite {
+        if session.ProvesAge(requiredMinAge) && forThisWebsite {
             fmt.Fprintln(w, "Verified!")
+            return
+        }
+        // A person still checks the document. Do not start a new verification: the
+        // decision comes as the webhook review.approved or review.rejected.
+        if session.Status == xident.SessionStatusPendingTenantReview {
+            fmt.Fprintln(w, "A person still checks your document")
+            return
+        }
+        // The reviewer asked for new photos. That is not a refusal: let the person
+        // start a new verification.
+        if session.Status == xident.SessionStatusAwaitingRetake {
+            fmt.Fprintln(w, "New photos are needed, please start again")
             return
         }
         http.Error(w, "Not verified", http.StatusForbidden)
@@ -141,8 +171,11 @@ func signedInUserID(r *http.Request) string {
 3. The user completes verification on `verify.xident.io` (liveness + age check).
 4. The widget redirects the browser back to your `callback_url` with query
    params: `?status=success|failed|canceled`, `token=xtk_…` (the **result**
-   token, different from the init token), and `user_id`. This is a plain
-   browser GET redirect, **not** a signed webhook.
+   token, different from the init token), and `user_id`. When the visitor left
+   while a person still checks the document, `status` is `canceled` and there is
+   also `xident_review=pending`. Ignore a parameter that you do not know: a later
+   release can add one. This is a plain browser GET redirect, **not** a signed
+   webhook.
 5. Your backend reads `token` from the query string and calls
    `GET /verify/v1/result/{token}` (via `GetResult`) to fetch the outcome.
 6. You decide on the server, from the result: it must pass, prove the age
@@ -258,12 +291,14 @@ Helpers: `IsVerified()`, `IsFailed()`, `IsPending()`, `IsTerminal()`, `ProvesAge
 Verify HMAC-SHA256 webhook signature and parse event. Default tolerance is 5 minutes.
 
 ```go
-event, err := client.Webhooks.ConstructEvent(body, sig, "whsec_xxx")
+// Without the secret every webhook gets a 400.
+event, err := client.Webhooks.ConstructEvent(body, sig, os.Getenv("XIDENT_WEBHOOK_SECRET"))
 if err != nil {
     http.Error(w, "Invalid signature", 400)
     return
 }
-if event.Type == "session.success" {
+// "review.approved" is a reviewer's pass: no session.success follows.
+if event.Type == "session.success" || event.Type == "review.approved" {
     result, err := event.SessionResult() // data is the same result GetResult returns
     if err != nil {
         http.Error(w, "Invalid payload", 400)
@@ -279,6 +314,22 @@ if event.Type == "session.success" {
     }
 }
 ```
+
+**A reviewer's decision sends `review.approved` or `review.rejected`, and never
+also `session.success` or `session.failed`.** Subscribe to both, or a person
+whom a reviewer passed never gets in.
+
+- `review.approved`: the data is the same result as for `session.success`. Do
+  the same checks on it.
+- `review.rejected` comes for a refusal and for new photos. Read
+  `event.Data["status"]`: `failed` is a refusal, `awaiting_retake` is not. If the
+  person has left the page, start a new verification.
+- Find the person with `external_user_id`, or the session with `token`.
+- `session.expired` comes when nobody decides in time, and also when the new
+  photos never came.
+- A person can have more than one session. A yes for any of them counts, also for
+  an older one. An expired or canceled session never takes access away, and a
+  fail does so only when it is about the newest session and came after the yes.
 
 ### Face 2FA
 
@@ -407,8 +458,8 @@ session, _, _ := client.Verification.GetResult(ctx, token)
 
 session.IsVerified()  // true if status == "success" (the user PASSED)
 session.IsFailed()    // true if status == "failed"
-session.IsPending()   // true if status == "pending" or "in_progress"
-session.IsTerminal()  // true if completed, failed, canceled, or claimed
+session.IsPending()   // true while there is no outcome yet (see the table of statuses)
+session.IsTerminal()  // true when the session has ended (see the table of statuses)
 
 session.ProvesAge(18) // true only if the session passed AND Checks.Age.Gate >= 18
                        // (false for an id_verification: it has no gate; true for
@@ -460,7 +511,36 @@ if dm != nil && dm.Passed {
 `Checks.DataMatch` is nil when the check was not performed (no `Expected`,
 no document read). Gate on `dm != nil && dm.Passed`; that fails closed.
 
-Session statuses: `pending`, `in_progress`, `completed`, `failed`, `canceled`, `claimed`.
+## Session Statuses
+
+`session.Status` is a `SessionStatus` with one of these values:
+
+| Constant | Value | `IsPending()` | `IsTerminal()` |
+|----------|-------|---------------|----------------|
+| `SessionStatusPending`, `SessionStatusInProgress` | `pending`, `in_progress` | true | false |
+| `SessionStatusPendingTenantReview` | `pending_tenant_review`: a person checks the document | true | false |
+| `SessionStatusAwaitingRetake` | `awaiting_retake`: the reviewer asked for new photos. Not a refusal: if the person has left the page, start a new verification | true | false |
+| `SessionStatusSuccess`, `SessionStatusFailed`, `SessionStatusCanceled` | `success`, `failed`, `canceled` | false | true |
+| `SessionStatusClaimed` | `claimed`: the API never sends it, it reports `success` | false | true |
+| `SessionStatusExpired` | `expired`: the time ran out | false | true |
+| `SessionStatusRetaken` | `retaken`: the person tried again, and a new session replaced this one. Not a refusal: the new token comes with the next callback or webhook, matched by `external_user_id` | false | true |
+
+The constants for `pending_tenant_review`, `awaiting_retake`, `expired` and
+`retaken` are new in 3.5.0. Up to 3.4.0 the SDK passed these four words on too,
+but `IsPending()` and `IsTerminal()` were both false for them.
+
+**A loop on `session.IsPending()` now runs through a whole review and the wait
+for new photos, and that can take up to about two days.** Up to 3.4.0 such a loop
+stopped when the review began.
+Stop on `SessionStatusPendingTenantReview` yourself, show "under review", and let
+the webhook bring the decision.
+
+`IsTerminal()` says that this session has ended. A `failed` one can still change,
+for example to `retaken` when the person tries again on the page.
+
+A value that this SDK does not know is passed on as it is, and both helpers are
+false for it: so give a `switch` on `session.Status` a `default`. (The Node.js,
+PHP and Python packages differ: they read such a value as `pending`.)
 
 ## Retry Behavior
 
@@ -491,7 +571,13 @@ func main() {
 
     // callback_url: the widget redirects the browser back here with
     //   ?status=success|failed|canceled&token=xtk_...&user_id=...
+    // and xident_review=pending when the visitor left during a review.
     mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
+        userID := signedInUserID(r)
+        if userID == "" {
+            http.Error(w, "Sign in first", http.StatusUnauthorized)
+            return
+        }
         token := r.URL.Query().Get("token") // the xtk_ result token
         if token == "" {
             http.Error(w, "Missing token", 400)
@@ -501,14 +587,33 @@ func main() {
         // Decide server-side; status and user_id in the URL are only hints.
         session, _, err := client.Verification.GetResult(r.Context(), token)
         if err != nil {
-            http.Error(w, fmt.Sprintf("Failed: %v", err), 500)
+            // Nobody knows yet how it ended, so say neither "failed" nor "under review".
+            log.Printf("Could not read the Xident result: %v", err)
+            http.Error(w, "We cannot read your result right now. Please open this page again in a few minutes.", http.StatusServiceUnavailable)
+            return
+        }
+        // Ask first whose result it is: a review is not for a stranger either.
+        if session.ExternalUserID != userID {
+            http.Error(w, "This result belongs to somebody else", http.StatusForbidden)
             return
         }
         // ourPublicKey is your own constant too: empty is an old webhook
         // delivery, never another website.
         forThisWebsite := session.WebsitePublicKey == "" || session.WebsitePublicKey == ourPublicKey
-        if session.ProvesAge(requiredMinAge) && session.ExternalUserID == signedInUserID(r) && forThisWebsite {
+        if session.ProvesAge(requiredMinAge) && forThisWebsite {
             fmt.Fprintln(w, "Age verified!")
+            return
+        }
+        // A person still checks the document. Do not start a new verification: the
+        // decision comes as the webhook review.approved or review.rejected.
+        if session.Status == xident.SessionStatusPendingTenantReview {
+            fmt.Fprintln(w, "A person still checks your document")
+            return
+        }
+        // The reviewer asked for new photos. That is not a refusal: let the person
+        // start a new verification.
+        if session.Status == xident.SessionStatusAwaitingRetake {
+            fmt.Fprintln(w, "New photos are needed, please start again")
             return
         }
         http.Error(w, "Not verified", http.StatusForbidden)

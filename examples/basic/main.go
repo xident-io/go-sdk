@@ -1,5 +1,7 @@
 // Example: Pure Go HTTP server with Xident verification.
 //
+// This example needs version 3.5.0 or later of this package.
+//
 // This demonstrates the complete integration flow:
 //  1. POST /verify        - create a verification session for the signed-in
 //     user and redirect the browser to the widget
@@ -136,6 +138,8 @@ func main() {
 
 	// Callback: the widget redirects the browser here after verification with
 	//   ?status=success|failed|canceled&token=xtk_...&user_id=...
+	// and xident_review=pending when the visitor left while a person still checks
+	// the document. Ignore a parameter that you do not know.
 	// Decide server-side from the result -- never from the query params.
 	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
 		userID, ok := sessions.userID(r)
@@ -154,25 +158,40 @@ func main() {
 
 		session, _, err := client.Verification.GetResult(ctx, token)
 		if err != nil {
-			http.Error(w, fmt.Sprintf("Failed to get result: %v", err), 500)
+			// Nobody knows yet how it ended, so say neither "failed" nor "under review".
+			log.Printf("Could not read the Xident result: %v", err)
+			http.Error(w, "We cannot read your result right now. Please open this page again in a few minutes.", http.StatusServiceUnavailable)
 			return
 		}
 
-		// Grant access only when both hold:
-		//   - the session passed and proves the age THIS site needs
-		//     (ProvesAge: success, and checks.age.gate >= requiredMinAge;
-		//     an ID verification has no gate and proves no age);
-		//   - the result belongs to THIS signed-in user, not to whoever
-		//     earned the token someone pasted into the URL.
-		provesAge := session.ProvesAge(requiredMinAge) // refuses a test-key result
-		if allowTestResults {
-			provesAge = session.ProvesAgeAllowingTest(requiredMinAge)
+		// Ask first whose result it is: a token copied from somebody else's callback
+		// can be a real success, or a real review, for somebody else.
+		if session.ExternalUserID != userID {
+			http.Error(w, "This result belongs to somebody else", http.StatusForbidden)
+			return
 		}
-		verified := provesAge && session.ExternalUserID == userID
+
+		// Grant access only when the session passed and proves the age THIS site
+		// needs (ProvesAge: success, and checks.age.gate >= requiredMinAge; an ID
+		// verification has no gate and proves no age).
+		verified := session.ProvesAge(requiredMinAge) // refuses a test-key result
+		if allowTestResults {
+			verified = session.ProvesAgeAllowingTest(requiredMinAge)
+		}
+
+		// A person still checks the document. Do not start a new verification: the
+		// decision comes as the webhook review.approved or review.rejected.
+		underReview := session.Status == xident.SessionStatusPendingTenantReview
+
+		// The reviewer asked for new photos. That is not a refusal: let the person
+		// start a new verification.
+		verifyAgain := session.Status == xident.SessionStatusAwaitingRetake
 
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"verified": verified,
+			"verified":     verified,
+			"under_review": underReview,
+			"verify_again": verifyAgain,
 		})
 	})
 
@@ -203,10 +222,19 @@ func main() {
 			switch event.Type {
 			// "session.completed" is the pre-July-2026 name; an endpoint
 			// registered before then still receives it.
-			case "session.success", "session.completed":
+			// A reviewer's decision sends only review.approved or review.rejected,
+			// never also session.success or session.failed.
+			case "session.success", "session.completed", "review.approved":
 				log.Printf("Verification completed: %v", event.Data)
 			case "session.failed":
 				log.Printf("Verification failed: %v", event.Data)
+			case "review.rejected":
+				if event.Data["status"] == "awaiting_retake" {
+					// Not a refusal: let the person start a new verification.
+					log.Printf("New photos needed: %v", event.Data["external_user_id"])
+				} else {
+					log.Printf("Refused by a reviewer: %v", event.Data["external_user_id"])
+				}
 			default:
 				log.Printf("Unknown event type: %s", event.Type)
 			}

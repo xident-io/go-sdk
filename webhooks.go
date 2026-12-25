@@ -28,7 +28,8 @@ type WebhookService service
 
 // WebhookEvent represents a parsed webhook event from Xident.
 type WebhookEvent struct {
-	// Type is the event type (e.g., "session.success", "session.failed").
+	// Type is the event type (e.g., "session.success", "session.failed"). A
+	// reviewer's decision sends only "review.approved" or "review.rejected".
 	//
 	// The pass event was renamed from "session.completed" to "session.success"
 	// in July 2026. An endpoint registered before then still receives the old
@@ -86,7 +87,8 @@ const DefaultWebhookTolerance = 5 * time.Minute
 //	    http.Error(w, "Invalid signature", 400)
 //	    return
 //	}
-//	if event.Type == "session.success" {
+//	// "review.approved" is a reviewer's pass: no session.success follows.
+//	if event.Type == "session.success" || event.Type == "review.approved" {
 //	    result, err := event.SessionResult()
 //	    if err != nil {
 //	        http.Error(w, "Invalid payload", 400)

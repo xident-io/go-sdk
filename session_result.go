@@ -277,14 +277,23 @@ func (s *SessionResult) IsFailed() bool {
 	return s.Status == SessionStatusFailed
 }
 
-// IsPending returns true if the session is still in progress (pending or
-// in_progress). The user has not yet completed verification.
+// IsPending returns true while there is no outcome: the visitor is not done
+// (pending, in_progress), a person reviews the document
+// (pending_tenant_review), or the visitor was asked to try again
+// (awaiting_retake).
 func (s *SessionResult) IsPending() bool {
-	return s.Status == SessionStatusPending || s.Status == SessionStatusInProgress
+	switch s.Status {
+	case SessionStatusPending, SessionStatusInProgress,
+		SessionStatusPendingTenantReview, SessionStatusAwaitingRetake:
+		return true
+	default:
+		return false
+	}
 }
 
-// IsTerminal returns true if the session has reached a final state where
-// no further changes are possible (completed, failed, canceled, or claimed).
+// IsTerminal returns true when the session has ended (success, failed,
+// canceled, claimed, expired or retaken). A failed one can still change, for
+// example to retaken when the person tries again on the page.
 func (s *SessionResult) IsTerminal() bool {
 	return s.Status.IsTerminal()
 }

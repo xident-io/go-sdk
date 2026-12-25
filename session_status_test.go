@@ -2,11 +2,13 @@ package xident
 
 import (
 	"encoding/json"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -32,6 +34,10 @@ func TestSessionStatusWireValues(t *testing.T) {
 		{SessionStatusFailed, "failed"},
 		{SessionStatusCanceled, "canceled"},
 		{SessionStatusClaimed, "claimed"},
+		{SessionStatusExpired, "expired"},
+		{SessionStatusPendingTenantReview, "pending_tenant_review"},
+		{SessionStatusAwaitingRetake, "awaiting_retake"},
+		{SessionStatusRetaken, "retaken"},
 	} {
 		if string(tt.status) != tt.want {
 			t.Errorf("wire value = %q, want %q", string(tt.status), tt.want)
@@ -89,6 +95,310 @@ func TestSessionStatusUnmarshalNormalisesLegacyValue(t *testing.T) {
 				t.Errorf("IsVerified() = %v, want %v", gotV, tt.verified)
 			}
 		})
+	}
+}
+
+// Every word that this package knows, and what the two helpers say to it. The API
+// sends all of them but "claimed", which it reports as "success". The four words
+// of a review had no constant, and IsPending and IsTerminal were both false
+// for them: a site that waited for one of the two waited for ever, also on a
+// session that was over.
+func TestEveryWordOfTheAPIIsPendingOrTerminal(t *testing.T) {
+	for _, tt := range []struct {
+		wire     string
+		want     SessionStatus
+		terminal bool
+	}{
+		{"pending", SessionStatusPending, false},
+		{"in_progress", SessionStatusInProgress, false},
+		{"pending_tenant_review", SessionStatusPendingTenantReview, false},
+		{"awaiting_retake", SessionStatusAwaitingRetake, false},
+		{"success", SessionStatusSuccess, true},
+		{"failed", SessionStatusFailed, true},
+		{"canceled", SessionStatusCanceled, true},
+		{"claimed", SessionStatusClaimed, true},
+		{"expired", SessionStatusExpired, true},
+		{"retaken", SessionStatusRetaken, true},
+	} {
+		t.Run(tt.wire, func(t *testing.T) {
+			var r SessionResult
+			if err := json.Unmarshal([]byte(`{"token":"xtk_a","status":"`+tt.wire+`"}`), &r); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if r.Status != tt.want {
+				t.Errorf("Status = %q, want %q", r.Status, tt.want)
+			}
+			if got := r.IsTerminal(); got != tt.terminal {
+				t.Errorf("IsTerminal() = %v, want %v", got, tt.terminal)
+			}
+			if got := r.IsPending(); got == tt.terminal {
+				t.Errorf("IsPending() = %v, want %v", got, !tt.terminal)
+			}
+			// None of the new words is a pass or a refusal.
+			if got := r.IsVerified(); got != (tt.wire == "success") {
+				t.Errorf("IsVerified() = %v", got)
+			}
+			if got := r.IsFailed(); got != (tt.wire == "failed") {
+				t.Errorf("IsFailed() = %v", got)
+			}
+		})
+	}
+}
+
+// The README promises it: a word of a later API is passed on as it is, and it is
+// neither pending nor over. A guess in one direction would let a site wait for
+// ever, a guess in the other would end a check that still runs.
+func TestAnUnknownWordIsPassedOnAndBothHelpersAreFalse(t *testing.T) {
+	const word = "a_word_of_next_year"
+	var r SessionResult
+	if err := json.Unmarshal([]byte(`{"token":"xtk_a","status":"`+word+`"}`), &r); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if r.Status != word {
+		t.Errorf("Status = %q, want %q", r.Status, word)
+	}
+	if r.IsPending() || r.IsTerminal() || r.IsVerified() || r.IsFailed() {
+		t.Errorf("IsPending %v, IsTerminal %v, IsVerified %v, IsFailed %v: want all false",
+			r.IsPending(), r.IsTerminal(), r.IsVerified(), r.IsFailed())
+	}
+}
+
+// inOrder fails unless the text holds every piece once, one after the other. The
+// examples are modules of their own, so nothing here can run them.
+func inOrder(t *testing.T, name, text string, pieces ...string) {
+	t.Helper()
+	text = strings.Join(strings.Fields(text), " ")
+	from := 0
+	for _, piece := range pieces {
+		piece = strings.Join(strings.Fields(piece), " ")
+		at := strings.Index(text[from:], piece)
+		if n := strings.Count(text, piece); n != 1 || at < 0 {
+			t.Errorf("%s: %q stands there %d times or in the wrong place, want once after the piece before it", name, piece, n)
+			continue
+		}
+		from += at + len(piece)
+	}
+}
+
+const tryAgain = "We cannot read your result right now. Please open this page again in a few minutes."
+
+// The visitor comes back with a token in the address. Four questions, in this
+// order: is anybody signed in, can the result be read, whose is it, and what does
+// it say. The address itself answers nothing: anyone can edit one. A review is no
+// pass, new photos are no refusal, and an unread result is neither.
+func TestExamplesAnswerTheVisitor(t *testing.T) {
+	for name, words := range map[string]struct{ signIn, noToken, unread, stranger, answer string }{
+		"basic": {
+			`http.Error(w, "Sign in first", http.StatusUnauthorized) return }`,
+			`http.Error(w, "Missing token", 400) return }`,
+			`http.Error(w, "` + tryAgain + `", http.StatusServiceUnavailable) return }`,
+			`http.Error(w, "This result belongs to somebody else", http.StatusForbidden) return }`,
+			`json.NewEncoder(w).Encode(map[string]any{`,
+		},
+		"echo": {
+			`return c.JSON(http.StatusUnauthorized, map[string]string{"error": "Sign in first"}) }`,
+			`return c.JSON(http.StatusBadRequest, map[string]string{"error": "Missing token"}) }`,
+			`return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "` + tryAgain + `"}) }`,
+			`return c.JSON(http.StatusForbidden, map[string]string{"error": "This result belongs to somebody else"}) }`,
+			`return c.JSON(http.StatusOK, map[string]any{`,
+		},
+		"fiber": {
+			`return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": "Sign in first"}) }`,
+			`return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Missing token"}) }`,
+			`return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": "` + tryAgain + `"}) }`,
+			`return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "This result belongs to somebody else"}) }`,
+			`return c.JSON(fiber.Map{`,
+		},
+		"gin": {
+			`c.JSON(http.StatusUnauthorized, gin.H{"error": "Sign in first"}) return }`,
+			`c.JSON(http.StatusBadRequest, gin.H{"error": "Missing token"}) return }`,
+			`c.JSON(http.StatusServiceUnavailable, gin.H{"error": "` + tryAgain + `"}) return }`,
+			`c.JSON(http.StatusForbidden, gin.H{"error": "This result belongs to somebody else"}) return }`,
+			`c.JSON(http.StatusOK, gin.H{`,
+		},
+	} {
+		code, err := os.ReadFile(filepath.Join("examples", name, "main.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, callback, found := strings.Cut(string(code), `"/callback", func(`)
+		if !found {
+			t.Fatalf("examples/%s has no callback", name)
+		}
+		callback, _, _ = strings.Cut(callback, `"/webhook"`)
+		inOrder(t, "examples/"+name, callback,
+			"if !ok { "+words.signIn,
+			`if token == "" { `+words.noToken,
+			`Verification.GetResult(ctx, token) if err != nil {`,
+			`log.Printf("Could not read the Xident result: %v", err) `+words.unread,
+			"if session.ExternalUserID != userID { "+words.stranger,
+			"verified := session.ProvesAge(requiredMinAge)",
+			"if allowTestResults { verified = session.ProvesAgeAllowingTest(requiredMinAge) }",
+			"underReview := session.Status == xident.SessionStatusPendingTenantReview",
+			"verifyAgain := session.Status == xident.SessionStatusAwaitingRetake",
+			words.answer,
+			`"verified": verified, "under_review": underReview, "verify_again": verifyAgain`,
+		)
+		for _, variable := range []string{"underReview", "verifyAgain"} {
+			if n := len(regexp.MustCompile(`\b`+variable+`\s*:?=[^=]`).FindAllString(callback, -1)); n != 1 {
+				t.Errorf("examples/%s sets %s %d times, want once", name, variable, n)
+			}
+		}
+		if n := len(regexp.MustCompile(`\bverified\s*:?=[^=]`).FindAllString(callback, -1)); n != 2 {
+			t.Errorf("examples/%s sets verified %d times, want twice", name, n)
+		}
+	}
+}
+
+func TestReadmeAnswersTheVisitor(t *testing.T) {
+	readme, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	callbacks := strings.Split(string(readme), `HandleFunc("/callback", func(`)
+	if len(callbacks) != 3 {
+		t.Fatalf("found %d callbacks in the README, want 2", len(callbacks)-1)
+	}
+	for i, callback := range callbacks[1:] {
+		callback, _, _ = strings.Cut(callback, "log.Fatal(http.ListenAndServe(")
+		inOrder(t, fmt.Sprintf("callback %d of the README", i+1), callback,
+			`userID := signedInUserID(r) if userID == "" { http.Error(w, "Sign in first", http.StatusUnauthorized) return }`,
+			`if token == "" { http.Error(w, "Missing token", 400) return }`,
+			`Verification.GetResult(r.Context(), token) if err != nil {`,
+			`log.Printf("Could not read the Xident result: %v", err) http.Error(w, "`+tryAgain+`", http.StatusServiceUnavailable) return }`,
+			`if session.ExternalUserID != userID { http.Error(w, "This result belongs to somebody else", http.StatusForbidden) return }`,
+			`forThisWebsite := session.WebsitePublicKey == "" || session.WebsitePublicKey == ourPublicKey if session.ProvesAge(requiredMinAge) && forThisWebsite {`,
+			`if session.Status == xident.SessionStatusPendingTenantReview { fmt.Fprintln(w, "A person still checks your document") return }`,
+			`if session.Status == xident.SessionStatusAwaitingRetake { fmt.Fprintln(w, "New photos are needed, please start again") return }`,
+			`http.Error(w, "Not verified", http.StatusForbidden)`,
+		)
+	}
+}
+
+// Up to 3.4.0 the two constants do not exist, so a copied file does not compile.
+func TestExamplesSayWhichVersionTheyNeed(t *testing.T) {
+	for file, want := range map[string]string{
+		"README.md":              "This README needs version 3.5.0 or later of this package",
+		"examples/basic/main.go": "This example needs version 3.5.0 or later of this package.",
+		"examples/echo/main.go":  "This example needs version 3.5.0 or later of this package.",
+		"examples/fiber/main.go": "This example needs version 3.5.0 or later of this package.",
+		"examples/gin/main.go":   "This example needs version 3.5.0 or later of this package.",
+	} {
+		text, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(string(text), want); n != 1 {
+			t.Errorf("%s says %q %d times, want once", file, want, n)
+		}
+	}
+}
+
+// Xident counts every 2xx as delivered, so a wrong signature needs a 400. The
+// secret comes from the environment, and nothing stands in for a missing one.
+func TestExamplesRefuseAnUnsignedWebhook(t *testing.T) {
+	fromEnvironment := `webhookSecret := os.Getenv("XIDENT_WEBHOOK_SECRET")`
+	for name, refusal := range map[string]string{
+		"basic": `http.Error(w, "Invalid signature", 400) return }`,
+		"echo":  `return c.JSON(http.StatusBadRequest, map[string]string{"error": "Invalid signature"}) }`,
+		"fiber": `return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{ "error": "Invalid signature", }) }`,
+		"gin":   `c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid signature"}) return }`,
+	} {
+		code, err := os.ReadFile(filepath.Join("examples", name, "main.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		inOrder(t, "examples/"+name, string(code),
+			fromEnvironment,
+			`Webhooks.ConstructEvent(body, signature, webhookSecret) if err != nil {`,
+			refusal,
+		)
+	}
+	readme, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inOrder(t, "README.md", string(readme),
+		`ConstructEvent(body, sig, os.Getenv("XIDENT_WEBHOOK_SECRET"))`,
+		`if err != nil { http.Error(w, "Invalid signature", 400) return }`,
+	)
+}
+
+// A program that somebody built here is no example.
+func TestNoBuiltProgramsAmongTheExamples(t *testing.T) {
+	err := filepath.WalkDir("examples", func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if ext := filepath.Ext(path); ext != ".go" && ext != ".mod" && ext != ".sum" {
+			t.Errorf("%s is not a source file", path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A reviewer's decision sends review.approved or review.rejected, and never also
+// session.success. A site that knows only session.success never lets the person
+// in whom a reviewer passed.
+func TestWebhookExamplesKnowADecision(t *testing.T) {
+	pass := regexp.MustCompile(`case "session\.success", "session\.completed", "review\.approved":`)
+	refused := regexp.MustCompile(`case "review\.rejected":\s+if event\.Data\["status"\] == "awaiting_retake" \{\n(\s+//.*\n)?.*([Nn]ew photos needed).*\n\s+\} else \{\n.*([Rr]efused by a reviewer)`)
+	files := []string{"example_test.go"}
+	for _, name := range []string{"basic", "echo", "fiber", "gin"} {
+		files = append(files, filepath.Join("examples", name, "main.go"))
+	}
+	for _, file := range files {
+		code, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !pass.Match(code) {
+			t.Errorf("%s: review.approved does not share the branch of session.success", file)
+		}
+		if !refused.Match(code) {
+			t.Errorf("%s: review.rejected is missing, its status is not read, or an answer stands in the wrong branch", file)
+		}
+	}
+	// The two texts with an if instead of a switch.
+	// The whole condition: with "||" a pass that proves no age would open the door.
+	// In the README also the line that says what "this website" means.
+	for file, condition := range map[string]string{
+		"README.md": "\n    forThisWebsite := result.WebsitePublicKey == \"\" || result.WebsitePublicKey == ourPublicKey" +
+			"\n    if result.ProvesAge(requiredMinAge) && startedFor(result.ExternalUserID) && forThisWebsite {\n        // grant access",
+		"webhooks.go": "\n//\t    if result.ProvesAge(requiredMinAge) && startedFor(result.ExternalUserID) {\n//\t        // grant access",
+	} {
+		code, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(code), `if event.Type == "session.success" || event.Type == "review.approved" {`) {
+			t.Errorf("%s: review.approved does not share the branch of session.success", file)
+		}
+		if n := strings.Count(string(code), "// grant access to result.ExternalUserID"); n != 1 || !strings.Contains(string(code), condition) {
+			t.Errorf("%s: access is granted %d times, want once and only after %q", file, n, condition)
+		}
+	}
+}
+
+// The old session of a person who starts again still sends session.expired. And
+// a loop on IsPending runs through the review and the wait for new photos.
+func TestReadmeSaysHowLongAndWhichSessionCounts(t *testing.T) {
+	readme, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Join(strings.Fields(string(readme)), " ")
+	for _, want := range []string{
+		"- `session.expired` comes when nobody decides in time, and also when the new photos never came.",
+		"A yes for any of them counts, also for an older one. An expired or canceled session never takes access away, and a fail does so only when it is about the newest session and came after the yes.",
+		"**A loop on `session.IsPending()` now runs through a whole review and the wait for new photos, and that can take up to about two days.**",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the README does not say %q", want)
+		}
 	}
 }
 
